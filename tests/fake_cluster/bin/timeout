@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# macOS has no coreutils timeout; the fake commands return at once, so just run the command.
+shift
+exec "$@"

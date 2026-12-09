@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+if [ "$1" = "-un" ]; then cat "${FAKE_CLUSTER_DATA:?}/user.txt"; else exec /usr/bin/id "$@"; fi

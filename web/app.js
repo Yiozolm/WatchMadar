@@ -21,6 +21,22 @@ const state = {
   lastFetchAt: 0,
 };
 
+// .app-shell is scaled with CSS zoom on large screens. Chromium applies zoom to
+// vh units, WebKit (Safari, the macOS/Linux desktop app) does not, so the shell's
+// height:calc(100vh / scale) would leave WebKit windows partly empty. Measure
+// which behaviour this engine has; styles.css switches to 100vh for WebKit.
+(function detectZoomKeepsViewportUnits() {
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "position:absolute;top:0;left:0;visibility:hidden;pointer-events:none";
+  const probe = document.createElement("div");
+  probe.style.cssText = "zoom:2;width:1px;height:10vh";
+  wrap.appendChild(probe);
+  document.body.appendChild(wrap);
+  const ratio = wrap.offsetHeight / (window.innerHeight * 0.1);
+  wrap.remove();
+  if (ratio > 0 && ratio < 1.5) document.documentElement.classList.add("zoom-keeps-vh");
+})();
+
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const isEn = () => state.lang === "en";

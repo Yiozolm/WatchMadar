@@ -1,10 +1,13 @@
 """Build script for packaging Madar HPC Resource Monitor into a Windows .exe.
 
-Usage:
-    python build_exe.py            # Build single-file dist/MadarDashboard.exe
-    python build_exe.py --onedir   # Build folder dist/MadarDashboard/ (faster cold startup)
-    python build_exe.py --clean    # Discard PyInstaller's cache first (after changing the venv)
-    python build_exe.py --onedir --zip   # Also pack dist/MadarDashboard-<version>-win64.zip for sharing
+Run on Windows from the repository root:
+    python packaging/windows/build_exe.py            # Build single-file dist/MadarDashboard.exe
+    python packaging/windows/build_exe.py --onedir   # Build folder dist/MadarDashboard/ (faster cold startup)
+    python packaging/windows/build_exe.py --clean    # Discard PyInstaller's cache first (after changing the venv)
+    python packaging/windows/build_exe.py --onedir --zip   # Also pack dist/MadarDashboard-<version>-win64.zip
+
+The .exe is the browser + notification-area build. The Tauri desktop app in
+apps/desktop is the cross-platform alternative with its own window.
 """
 
 from __future__ import annotations
@@ -21,55 +24,16 @@ import zlib
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
-ICON_PATH = ROOT / "madar.ico"
-VERSION_FILE = ROOT / "build" / "version_info.txt"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import ENTRY_SCRIPT, EXCLUDED_MODULES, ROOT, WEB_DIR, read_app_version, web_data_args  # noqa: E402
+
+BUILD_DIR = ROOT / "build" / "windows"
+ICON_PATH = BUILD_DIR / "madar.ico"
+VERSION_FILE = BUILD_DIR / "version_info.txt"
 PRODUCT_NAME = "Madar HPC Resource Monitor"
 # Standard Windows icon sizes (100%-250% DPI small/large icons). Sizes larger than
 # the source logo are skipped rather than upscaled.
 ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-STATIC_ASSETS = ("index.html", "styles.css", "app.js", "logo.png")
-
-# Unused stdlib modules excluded to minimize binary size and startup import overhead.
-EXCLUDED_MODULES = (
-    "tkinter",
-    "_tkinter",
-    "unittest",
-    "pydoc",
-    "doctest",
-    "pdb",
-    "bdb",
-    "ftplib",
-    "imaplib",
-    "poplib",
-    "smtplib",
-    "nntplib",
-    "telnetlib",
-    "xmlrpc",
-    "turtle",
-    "ensurepip",
-    "venv",
-    "sqlite3",
-    "curses",
-    "lib2to3",
-    "multiprocessing",
-    "concurrent",
-    "asyncio",
-    "distutils",
-    "setuptools",
-    "pkg_resources",
-    # OpenSSL (~9.5 MB of DLLs): only optionally imported by http.client/urllib.request,
-    # and the app only talks plain HTTP to 127.0.0.1. hashlib falls back to the
-    # built-in _sha2/_md5 modules when _hashlib is absent.
-    "ssl",
-    "_ssl",
-    "_hashlib",
-    # Compression codecs only optionally imported by shutil/zipfile/tarfile.
-    "lzma",
-    "_lzma",
-    "bz2",
-    "_bz2",
-)
 
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -207,14 +171,6 @@ def create_ico_from_png(png_path: Path, ico_path: Path) -> tuple[list[int], int]
     return sizes, width
 
 
-def read_app_version() -> str:
-    """Read APP_VERSION from server.py without importing it (import has side effects)."""
-    match = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', (ROOT / "server.py").read_text(encoding="utf-8"), re.M)
-    if not match:
-        raise SystemExit("APP_VERSION not found in server.py")
-    return match.group(1)
-
-
 def write_version_file(path: Path, version: str, name: str) -> None:
     """Write a PyInstaller version resource so Explorer > Properties > Details is filled in."""
     nums = [int(n) for n in re.findall(r"\d+", version)[:4]]
@@ -285,7 +241,8 @@ def build(onedir: bool = False, console: bool = False, name: str = "MadarDashboa
     output = (dist_dir / name / f"{name}.exe") if onedir else (dist_dir / f"{name}.exe")
     ensure_output_writable(output)
 
-    sizes, logo_px = create_ico_from_png(ROOT / "logo.png", ICON_PATH)
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    sizes, logo_px = create_ico_from_png(WEB_DIR / "logo.png", ICON_PATH)
     print(f"Icon frames: {', '.join(f'{s}px' for s in sizes)}")
     if logo_px < 256:
         print(f"  note: logo.png is {logo_px}px; a 256x256 logo.png gives sharper large Explorer icons")
@@ -305,17 +262,22 @@ def build(onedir: bool = False, console: bool = False, name: str = "MadarDashboa
         "--noupx",
         f"--icon={ICON_PATH}",
         f"--version-file={VERSION_FILE}",
-        "--hidden-import=tray_win",
+        f"--paths={ROOT / 'core'}",
+        f"--specpath={BUILD_DIR}",
+        f"--workpath={BUILD_DIR / 'pyinstaller'}",
+        f"--distpath={dist_dir}",
+        # Loaded lazily by watchmadar.platforms.current(); name them so they are bundled.
+        "--hidden-import=watchmadar.platforms.windows",
+        "--hidden-import=watchmadar.platforms.win32",
     ]
     if clean:
         # Discard PyInstaller's analysis cache; slower, only needed after env changes.
         args.append("--clean")
-    for asset in STATIC_ASSETS:
-        args.append(f"--add-data={ROOT / asset}{sep}.")
+    args.extend(web_data_args(sep))
     args.append(f"--add-data={ICON_PATH}{sep}.")
     for mod in EXCLUDED_MODULES:
         args.append(f"--exclude-module={mod}")
-    args.append(str(ROOT / "server.py"))
+    args.append(str(ENTRY_SCRIPT))
 
     started = time.monotonic()
     print(f"Building {name} {version} ({'onedir' if onedir else 'onefile'}, {'console' if console else 'noconsole'})...")
@@ -349,9 +311,7 @@ def main() -> None:
     if args.zip:
         make_zip(output, args.onedir, args.name, read_app_version())
     if args.clean_build:
-        shutil.rmtree(ROOT / "build", ignore_errors=True)
-        spec_file = ROOT / f"{args.name}.spec"
-        spec_file.unlink(missing_ok=True)
+        shutil.rmtree(BUILD_DIR, ignore_errors=True)
 
 
 if __name__ == "__main__":

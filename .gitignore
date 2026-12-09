@@ -15,8 +15,11 @@ metrics.local.json
 settings.local.json
 settings.local.json.tmp
 
-# PyInstaller build artifacts
+# Build output (PyInstaller, sidecar, Windows icon/version resources)
 build/
 dist/
 *.spec
 madar.ico
+
+# Desktop app (also see apps/desktop/.gitignore)
+node_modules/

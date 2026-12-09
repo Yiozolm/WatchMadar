@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake scontrol: prints canned output from $FAKE_CLUSTER_DATA.
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+case "$*" in
+  "show node -o"*|"show nodes -o"*) cat "$D/nodes.txt" ;;
+  "show partition -o"*|"show partitions -o"*) cat "$D/partitions.txt" ;;
+  "show config"*) cat "$D/config.txt" ;;
+  *) echo "scontrol (fake): unsupported arguments: $*" >&2; exit 1 ;;
+esac

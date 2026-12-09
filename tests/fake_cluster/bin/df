@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake "df -Pk -T PATH": /dpc gets the project file system, anything else $HOME's.
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+for target; do :; done
+echo "Filesystem Type 1024-blocks Used Available Capacity Mounted on"
+case "$target" in
+  /dpc|/dpc/*) cat "$D/df_dpc.txt" ;;
+  *) cat "$D/df_home.txt" ;;
+esac

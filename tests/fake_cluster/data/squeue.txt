@@ -1,0 +1,18 @@
+4815160|llama-ft-lora|100012345|gpu|gres/gpu:h200:2|1-02:13:44|RUNNING|gpu-01|None|4210|kuex0095|normal|3-00:00:00
+4815201|vit-pretrain|100023456|gpu|gres/gpu:h200:2|10:41:02|RUNNING|gpu-01|None|3800|kuex0101|normal|3-00:00:00
+4815800_1|hp-sweep|100012347|gpu|gres/gpu:h200:1|52:10|RUNNING|gpu-01|None|3950|kuex0095|normal|12:00:00
+4815310|diffusion-train|100034567|gpu|gres/gpu:h200:8|2-11:05:19|RUNNING|gpu-02|None|2900|kurs0042|long|3-00:00:00
+4815402|jupyter|100012346|interactive|gres/gpu:h200:1|3:12:09|RUNNING|gpu-03|None|3100|kuex0095|normal|8:00:00
+4815403|rl-agent|100045678|gpu|gres/gpu:h200:3|5:44:30|RUNNING|gpu-03|None|3300|kuex0120|normal|1-00:00:00
+4815900|llama-ft-full|100012345|gpu|gres/gpu:h200:4|0:00|PENDING||Resources|4185|kuex0095|normal|2-00:00:00
+4815901|eval-suite|100012345|gpu|gres/gpu:h200:1|0:00|PENDING||Dependency|4100|kuex0095|normal|4:00:00
+4815910|bigmodel-a|100067890|gpu|gres/gpu:h200:8|0:00|PENDING||Priority|4600|kuex0133|normal|3-00:00:00
+4815911|bigmodel-b|100067890|gpu|gres/gpu:h200:8|0:00|PENDING||Priority|4600|kuex0133|normal|3-00:00:00
+4815920|protein-fold|100078901|gpu|gres/gpu:h200:2|0:00|PENDING||Priority|3500|kubio0007|normal|1-00:00:00
+4815930|ddp-test|100012346|gpu|gres/gpu:h200:2|0:00|PENDING||QOSMaxGRESPerUser|4080|kuex0095|normal|6:00:00
+4815940|held-job|100034567|gpu|gres/gpu:h200:1|0:00|PENDING||JobHeldUser|2850|kurs0042|normal|1:00:00
+4815950|maint-wait|100045678|gpu|gres/gpu:h200:8|0:00|PENDING||ReqNodeNotAvail, UnavailableNodes:gpu-[05-06]|3290|kuex0120|normal|3-00:00:00
+4815800_[2-6]|hp-sweep|100012347|gpu|gres/gpu:h200:1|0:00|PENDING||JobArrayTaskLimit|3950|kuex0095|normal|12:00:00
+4815960|cpu-prep|100023456|interactive|N/A|0:00|PENDING||Priority|3700|kuex0101|normal|2:00:00
+4815970|too-long|100078901|gpu|gres/gpu:h200:1|0:00|PENDING||PartitionTimeLimit|3400|kubio0007|normal|5-00:00:00
+4815980|new-job|100089012|gpu|gres/gpu:h200:1|0:00|PENDING||Priority|2400|kuex0144|normal|1:00:00

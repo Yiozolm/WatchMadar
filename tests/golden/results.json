@@ -1,0 +1,224 @@
+{
+ "forced_connected": true,
+ "health": {
+  "body": "{\"status\":\"ok\"}",
+  "content_type": "application/json",
+  "status": 200
+ },
+ "metrics_gzip": {
+  "cache_control": "no-store",
+  "content_encoding": "gzip",
+  "same_payload": true,
+  "status": 200,
+  "vary": "Accept-Encoding"
+ },
+ "post_not_object": 400,
+ "post_unknown": 404,
+ "post_wrong_type": 415,
+ "reconnected_equals_first": true,
+ "settings_file_after_refresh": {
+  "refresh_ms": 30000,
+  "ssh_host": "madar",
+  "ssh_port": "",
+  "ssh_timeout": 15.0,
+  "ssh_user": ""
+ },
+ "settings_initial": {
+  "refresh_ms": 60000,
+  "ssh_config": "",
+  "ssh_host": "madar",
+  "ssh_port": "",
+  "ssh_timeout": 20.0,
+  "ssh_user": ""
+ },
+ "settings_save_failhost": {
+  "result": {
+   "refresh_ms": 30000,
+   "save_error": "",
+   "saved": true,
+   "ssh_config": "",
+   "ssh_host": "fail-auth",
+   "ssh_port": "",
+   "ssh_timeout": 60.0,
+   "ssh_user": ""
+  },
+  "status": 200
+ },
+ "settings_save_invalid": {
+  "result": {
+   "refresh_ms": 30000,
+   "save_error": "",
+   "saved": true,
+   "ssh_config": "",
+   "ssh_host": "madar",
+   "ssh_port": "",
+   "ssh_timeout": 60.0,
+   "ssh_user": ""
+  },
+  "status": 200
+ },
+ "settings_save_refresh": {
+  "result": {
+   "refresh_ms": 30000,
+   "saved": true,
+   "ssh_config": "",
+   "ssh_host": "madar",
+   "ssh_port": "",
+   "ssh_timeout": 15.0,
+   "ssh_user": ""
+  },
+  "status": 200
+ },
+ "static": {
+  "/": {
+   "cache_control": "no-cache",
+   "content_type": "text/html; charset=utf-8",
+   "etag": "\"7f74f8301881855b\"",
+   "gzip_encoding": "gzip",
+   "gzip_roundtrip": true,
+   "revalidate_status": 304,
+   "sha256": "7f74f8301881855b9c2315c5c46f9c36dcbcf6d3e7170aec3a291f14ec936e2b",
+   "status": 200
+  },
+  "/app.js": {
+   "cache_control": "no-cache",
+   "content_type": "application/javascript; charset=utf-8",
+   "etag": "\"6056242ddd9288b2\"",
+   "gzip_encoding": "gzip",
+   "gzip_roundtrip": true,
+   "revalidate_status": 304,
+   "sha256": "6056242ddd9288b24e59e346b6a6c4bc2baba06a4246d3828eb59422d938ee0b",
+   "status": 200
+  },
+  "/favicon.ico": {
+   "cache_control": "no-cache",
+   "content_type": "image/png",
+   "etag": "\"7d71c73ba6624645\"",
+   "gzip_encoding": null,
+   "revalidate_status": 304,
+   "sha256": "7d71c73ba6624645204bea3c96a885efca91f683e75673185da76c82fee23293",
+   "status": 200
+  },
+  "/index.html": {
+   "cache_control": "no-cache",
+   "content_type": "text/html; charset=utf-8",
+   "etag": "\"7f74f8301881855b\"",
+   "gzip_encoding": "gzip",
+   "gzip_roundtrip": true,
+   "revalidate_status": 304,
+   "sha256": "7f74f8301881855b9c2315c5c46f9c36dcbcf6d3e7170aec3a291f14ec936e2b",
+   "status": 200
+  },
+  "/logo.png": {
+   "cache_control": "no-cache",
+   "content_type": "image/png",
+   "etag": "\"7d71c73ba6624645\"",
+   "gzip_encoding": null,
+   "revalidate_status": 304,
+   "sha256": "7d71c73ba6624645204bea3c96a885efca91f683e75673185da76c82fee23293",
+   "status": 200
+  },
+  "/missing.txt": {
+   "cache_control": "no-cache",
+   "content_type": "text/html;charset=utf-8",
+   "etag": null,
+   "sha256": null,
+   "status": 404
+  },
+  "/styles.css": {
+   "cache_control": "no-cache",
+   "content_type": "text/css; charset=utf-8",
+   "etag": "\"76fb5af4edb9e378\"",
+   "gzip_encoding": "gzip",
+   "gzip_roundtrip": true,
+   "revalidate_status": 304,
+   "sha256": "76fb5af4edb9e378ef7db15e253fa0eda6d326eda9dff7decaa5af27142babd7",
+   "status": 200
+  }
+ },
+ "test_connection": {
+  "fail-auth": {
+   "result": {
+    "error": "fail-auth: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).",
+    "error_kind": "auth",
+    "ok": false
+   },
+   "status": 200
+  },
+  "fail-dns": {
+   "result": {
+    "error": "ssh: Could not resolve hostname fail-dns: Name or service not known",
+    "error_kind": "dns",
+    "ok": false
+   },
+   "status": 200
+  },
+  "fail-hostkey": {
+   "result": {
+    "error": "Host key verification failed.",
+    "error_kind": "hostkey",
+    "ok": false
+   },
+   "status": 200
+  },
+  "fail-refused": {
+   "result": {
+    "error": "ssh: connect to host fail-refused port 22: Connection refused",
+    "error_kind": "refused",
+    "ok": false
+   },
+   "status": 200
+  },
+  "fail-timeout": {
+   "result": {
+    "error": "ssh: connect to host fail-timeout port 22: Connection timed out",
+    "error_kind": "timeout",
+    "ok": false
+   },
+   "status": 200
+  },
+  "fail-unreachable": {
+   "result": {
+    "error": "ssh: connect to host fail-unreachable port 22: Network is unreachable",
+    "error_kind": "unreachable",
+    "ok": false
+   },
+   "status": 200
+  },
+  "hang_timeout": {
+   "result": {
+    "error": "no answer within 2s",
+    "error_kind": "timeout",
+    "ok": false
+   },
+   "status": 200
+  },
+  "invalid_host": {
+   "result": {
+    "elapsed_ms": 0,
+    "error": "host or user name is empty or not allowed",
+    "error_kind": "invalid",
+    "ok": false
+   },
+   "status": 200
+  },
+  "invalid_port": {
+   "result": {
+    "elapsed_ms": 0,
+    "error": "port must be a number between 1 and 65535",
+    "error_kind": "invalid",
+    "ok": false
+   },
+   "status": 200
+  },
+  "madar": {
+   "result": {
+    "hostname": "login-01",
+    "ok": true,
+    "slurm": true,
+    "user": "100012345"
+   },
+   "status": 200
+  }
+ }
+}

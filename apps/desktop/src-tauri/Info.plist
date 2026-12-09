@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the app's Info.plist by the Tauri bundler. macOS 15+ asks before an
+       app reaches hosts on the local network; on a campus network the cluster's login
+       node can be one of them. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Madar Monitor connects to the Madar cluster's login node over SSH to read GPU, job queue and storage information.</string>
+</dict>
+</plist>

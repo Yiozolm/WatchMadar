@@ -1,0 +1,935 @@
+"""Parse Slurm command output into the dashboard's JSON structures.
+
+Everything here is a pure function of the text Slurm printed: no SSH, no
+caches, no clock. That keeps the parsers easy to test against the fixtures in
+``tests/fake_cluster/data`` and gives any future port (for example a Rust
+collector for the mobile app) a precise reference to match.
+"""
+
+from __future__ import annotations
+
+import re
+
+
+_KV_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)=(.*?)(?=\s+[A-Za-z][A-Za-z0-9_]*=|$)")
+_GRES_GPU_RE = re.compile(r"gpu(?::[^:,\s]+)*:(\d+)")
+_TRES_GPU_RE = re.compile(r"(?:^|,)gres/gpu=(\d+)")
+_TRES_CPU_RE = re.compile(r"(?:^|,)cpu=(\d+)")
+_REQ_GPU_RE = re.compile(r"(?:gpu:)[^:|]+:(\d+)$")
+_REQ_GPU_SIMPLE_RE = re.compile(r"gpu:(\d+)")
+_REASON_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
+
+
+def to_int(value: str | None, default: int = 0) -> int:
+    try:
+        return int(float(value or ""))
+    except (TypeError, ValueError):
+        return default
+
+
+def to_float(value: str | None, default: float = 0.0) -> float:
+    try:
+        return float(value or "")
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_kv_line(line: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for match in _KV_RE.finditer(line):
+        fields[match.group(1)] = match.group(2).strip()
+    return fields
+
+
+def _gpu_count_from_gres(gres: str) -> int:
+    match = _GRES_GPU_RE.search(gres or "")
+    return to_int(match.group(1) if match else "0")
+
+
+def _gpu_count_from_tres(tres: str) -> int:
+    match = _TRES_GPU_RE.search(tres or "")
+    return to_int(match.group(1) if match else "0")
+
+
+def _cpu_count_from_tres(tres: str) -> int:
+    match = _TRES_CPU_RE.search(tres or "")
+    return to_int(match.group(1) if match else "0")
+
+
+def gpu_request(value: str) -> int:
+    match = _REQ_GPU_RE.search(value or "")
+    if not match:
+        match = _REQ_GPU_SIMPLE_RE.search(value or "")
+    return max(to_int(match.group(1) if match else "0"), 1 if "gpu" in (value or "") else 0)
+
+
+def _model_from_gres(gres: str) -> str:
+    lower = (gres or "").lower()
+    for token, label in (("h200", "NVIDIA H200"), ("h100", "NVIDIA H100"), ("a100", "NVIDIA A100"), ("l40s", "NVIDIA L40S")):
+        if token in lower:
+            return label
+    return "GPU"
+
+
+# Memory per GPU in GB, from the Madar hardware specification. Used memory is
+# not available: the login node cannot read NVML on the compute nodes.
+_GPU_MEMORY_GB = {"NVIDIA H200": 141}
+
+
+_BLOCKED_REASONS = {
+    "Dependency",
+    "DependencyNeverSatisfied",
+    "JobHeldUser",
+    "JobHeldAdmin",
+    "JobArrayTaskLimit",
+    "BeginTime",
+    "ReqNodeNotAvail",
+    "QOSMaxGRESPerUser",
+    "QOSMaxJobsPerUserLimit",
+    "AssocMaxJobsLimit",
+}
+
+
+def parse_duration_hours(text: str, default: float = 168.0) -> float:
+    raw = (text or "").strip()
+    if not raw:
+        return default
+    days = 0
+    if "-" in raw:
+        d_part, raw = raw.split("-", 1)
+        days = to_int(d_part, 0)
+    parts = [ to_int(p, 0) for p in raw.split(":") ]
+    hours = parts[0] if len(parts) > 0 else 0
+    mins = parts[1] if len(parts) > 1 else 0
+    secs = parts[2] if len(parts) > 2 else 0
+    total = days * 24.0 + hours + mins / 60.0 + secs / 3600.0
+    return total if total > 0 else default
+
+
+def parse_priority_config(raw: str) -> dict:
+    kv: dict[str, str] = {}
+    for line in raw.splitlines():
+        if "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        kv[k.strip()] = v.strip()
+
+    w_fairshare = to_int(kv.get("PriorityWeightFairShare"), 50000)
+    w_age = to_int(kv.get("PriorityWeightAge"), 1000)
+    w_partition = to_int(kv.get("PriorityWeightPartition"), 1000)
+    w_jobsize = to_int(kv.get("PriorityWeightJobSize"), 0)
+    w_qos = to_int(kv.get("PriorityWeightQOS"), 0)
+    w_assoc = to_int(kv.get("PriorityWeightAssoc"), 0)
+    max_age_str = kv.get("PriorityMaxAge", "7-00:00:00")
+    decay_str = kv.get("PriorityDecayHalfLife", "7-00:00:00")
+    max_age_hours = parse_duration_hours(max_age_str, 168.0)
+    decay_hours = parse_duration_hours(decay_str, 168.0)
+    ku_max_fs = 0.0625
+    ku_max_fs_pts = round(ku_max_fs * w_fairshare)
+
+    return {
+        "priority_type": kv.get("PriorityType", "priority/multifactor"),
+        "priority_flags": kv.get("PriorityFlags", "NO_FAIR_TREE"),
+        "decay_half_life": decay_str,
+        "decay_half_life_days": round(decay_hours / 24.0, 1),
+        "calc_period": kv.get("PriorityCalcPeriod", "00:05:00"),
+        "max_age": max_age_str,
+        "max_age_days": round(max_age_hours / 24.0, 1),
+        "max_age_hours": round(max_age_hours, 1),
+        "favor_small": kv.get("PriorityFavorSmall", "no"),
+        "dampening_factor": to_int(kv.get("FairShareDampeningFactor"), 1),
+        "scheduler_type": kv.get("SchedulerType", "sched/backfill"),
+        "preempt_mode": kv.get("PreemptMode", "OFF"),
+        "enforce": kv.get("AccountingStorageEnforce", "associations,limits,qos"),
+        "weights": {
+            "fairshare": w_fairshare,
+            "age": w_age,
+            "partition": w_partition,
+            "jobsize": w_jobsize,
+            "qos": w_qos,
+            "assoc": w_assoc,
+        },
+        "age_points_per_hour": round(w_age / max(max_age_hours, 1.0), 2),
+        "age_points_per_day": round(w_age / max(max_age_hours / 24.0, 1.0), 1),
+        "ku_max_fairshare": ku_max_fs,
+        "ku_max_fairshare_points": ku_max_fs_pts,
+        "ku_max_base_priority": ku_max_fs_pts + w_partition,
+    }
+
+
+def parse_sprio(raw: str) -> dict[str, dict]:
+    sprio_map: dict[str, dict] = {}
+    for line in raw.splitlines():
+        parts = [p.strip() for p in line.strip().split("|")]
+        if len(parts) < 8:
+            continue
+        job_id = parts[0]
+        if not job_id or not job_id[0].isdigit():
+            continue
+        sprio_map[job_id] = {
+            "priority": to_int(parts[1]),
+            "age": to_int(parts[2]),
+            "fairshare": to_int(parts[3]),
+            "jobsize": to_int(parts[4]),
+            "partition": to_int(parts[5]),
+            "qos": to_int(parts[6]),
+            "nice": to_int(parts[7]),
+            "age_norm": to_float(parts[8]) if len(parts) > 8 else 0.0,
+            "fairshare_norm": to_float(parts[9]) if len(parts) > 9 else 0.0,
+        }
+    return sprio_map
+
+
+def parse_sshare(
+    raw: str,
+    weight_fairshare: int = 50000,
+    weight_partition: int = 1000,
+) -> tuple[dict[str, dict], list[dict]]:
+    accounts_share: dict[str, dict] = {}
+    user_rows: list[dict] = []
+    for line in raw.splitlines():
+        if "|" not in line:
+            continue
+        parts = line.split("|")
+        if len(parts) < 8:
+            continue
+        acct_raw = parts[0]
+        acct = acct_raw.strip()
+        if not acct or acct.lower() == "account":
+            continue
+        depth = len(acct_raw) - len(acct_raw.lstrip(" "))
+        user = parts[1].strip()
+        raw_shares = parts[2].strip()
+        norm_shares = to_float(parts[3].strip())
+        raw_usage = to_int(parts[4].strip())
+        norm_usage = to_float(parts[5].strip())
+        effectv_usage = to_float(parts[6].strip())
+        fairshare = to_float(parts[7].strip())
+        tres_run_mins = parts[9].strip() if len(parts) > 9 else ""
+        gpu_run_mins = _gpu_count_from_tres(tres_run_mins)
+        fs_points = round(fairshare * weight_fairshare)
+        base_prio = fs_points + weight_partition
+
+        entry = {
+            "account": acct,
+            "user": user,
+            "depth": depth,
+            "raw_shares": raw_shares,
+            "norm_shares": round(norm_shares, 6),
+            "raw_usage": raw_usage,
+            "raw_usage_hours": round(raw_usage / 3600.0, 1),
+            "norm_usage": round(norm_usage, 6),
+            "effectv_usage": round(effectv_usage, 6),
+            "fairshare": round(fairshare, 6),
+            "fairshare_points": fs_points,
+            "base_priority": base_prio,
+            "gpu_run_mins": gpu_run_mins,
+        }
+        if not user:
+            accounts_share[acct] = entry
+        else:
+            user_rows.append(entry)
+
+    for urow in user_rows:
+        parent_acct = accounts_share.get(urow["account"])
+        urow["account_raw_usage"] = parent_acct["raw_usage"] if parent_acct else urow["raw_usage"]
+        urow["account_raw_usage_hours"] = parent_acct["raw_usage_hours"] if parent_acct else urow["raw_usage_hours"]
+        urow["account_gpu_run_mins"] = parent_acct["gpu_run_mins"] if parent_acct else urow["gpu_run_mins"]
+
+    return accounts_share, user_rows
+
+
+def build_qos_payload(qos_lines: list[str], my_qos_lines: list[str], my_job_lines: list[str]) -> list[dict]:
+    """Describe every QoS: its limits, whether the user may use it, and how
+    many of the user's jobs currently count against it.
+
+    ``qos_lines`` are ``Name|Priority|MaxWall|MaxJobsPU|MaxSubmitPU`` rows,
+    ``my_qos_lines`` the comma-separated QoS lists of the user's associations
+    and ``my_job_lines`` ``QoS|State`` rows for the user's queued jobs.
+    """
+    allowed = {name.strip() for line in my_qos_lines for name in line.split(",") if name.strip()}
+    running: dict[str, int] = {}
+    submitted: dict[str, int] = {}
+    for line in my_job_lines:
+        name, _, state = line.partition("|")
+        name = name.strip()
+        if not name:
+            continue
+        submitted[name] = submitted.get(name, 0) + 1
+        if state.strip() == "RUNNING":
+            running[name] = running.get(name, 0) + 1
+
+    def limit(value: str) -> int | None:
+        return int(value) if value.strip().isdigit() else None
+
+    rows = []
+    for line in qos_lines:
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 5 or not parts[0]:
+            continue
+        name = parts[0]
+        rows.append({
+            "name": name,
+            "priority": to_int(parts[1]),
+            "max_wall": parts[2],
+            "max_jobs_per_user": limit(parts[3]),
+            "max_submit_per_user": limit(parts[4]),
+            "available": name in allowed,
+            "my_running": running.get(name, 0),
+            "my_submitted": submitted.get(name, 0),
+        })
+    # The user's own QoS first, then by QoS priority.
+    rows.sort(key=lambda row: (not row["available"], row["priority"], row["name"]))
+    return rows
+
+
+_SUBMIT_LIMIT_FIELDS = ("GrpJobs", "GrpSubmit", "MaxJobs", "MaxSubmit")
+
+
+def parse_assoc_limits(raw: str) -> dict:
+    """Parse ``sacctmgr -nP show assoc`` rows into account and user job limits."""
+    accounts: dict[str, dict] = {}
+    users: dict[tuple[str, str], dict] = {}
+    for line in raw.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 3 + len(_SUBMIT_LIMIT_FIELDS) or not parts[0]:
+            continue
+        acct, user, parent = parts[0], parts[1], parts[2]
+        limits = dict(zip(_SUBMIT_LIMIT_FIELDS, parts[3:]))
+        if user:
+            users[(acct, user)] = limits
+        else:
+            accounts[acct] = {"parent": parent, "limits": limits}
+    return {"accounts": accounts, "users": users}
+
+
+def _submit_block(assoc_limits: dict | None, account: str, user: str) -> str:
+    """Return e.g. ``"GrpSubmit=0"`` when a zero job limit on the user's
+    association, the account or any parent account forbids submitting."""
+    if not assoc_limits:
+        return ""
+
+    def zero_limit(limits: dict) -> str:
+        for field in _SUBMIT_LIMIT_FIELDS:
+            if limits.get(field) == "0":
+                return f"{field}=0"
+        return ""
+
+    blocked = zero_limit(assoc_limits["users"].get((account, user), {}))
+    seen: set[str] = set()
+    current = account
+    while not blocked and current and current not in seen:
+        seen.add(current)
+        info = assoc_limits["accounts"].get(current)
+        if not info:
+            break
+        blocked = zero_limit(info["limits"])
+        if blocked and current != account:
+            blocked += f" ({current})"
+        current = info["parent"]
+    return blocked
+
+
+def parse_jobs(
+    raw: str,
+    sprio_map: dict[str, dict] | None = None,
+    accounts_share: dict[str, dict] | None = None,
+    weights: dict[str, int] | None = None,
+) -> list[dict]:
+    jobs = []
+    smap = sprio_map or {}
+    ashare = accounts_share or {}
+    w_fs = (weights or {}).get("fairshare", 50000)
+    w_part = (weights or {}).get("partition", 1000)
+    w_age = (weights or {}).get("age", 1000)
+
+    for line in raw.splitlines():
+        parts = line.strip().split("|")
+        if len(parts) < 8:
+            continue
+        job_id, name, owner, partition, gres, elapsed, status, node = parts[:8]
+        reason = parts[8].strip().strip("()") if len(parts) > 8 else ""
+        if reason.lower() in {"none", "null", "(null)"}:
+            reason = ""
+        priority = to_int(parts[9].strip(), 0) if len(parts) > 9 else 0
+        account = parts[10].strip() if len(parts) > 10 else ""
+        qos = parts[11].strip() if len(parts) > 11 else "normal"
+        time_limit = parts[12].strip() if len(parts) > 12 else ""
+
+        base_job_id = job_id.split("_")[0]
+        sp = smap.get(job_id) or smap.get(base_job_id)
+        acct_info = ashare.get(account)
+
+        if sp:
+            prio_val = priority or sp["priority"]
+            fs_pts = sp["fairshare"]
+            part_pts = sp["partition"]
+            age_pts = sp["age"]
+            qos_pts = sp["qos"]
+            js_pts = sp["jobsize"]
+            fs_norm = sp["fairshare_norm"] or (acct_info["fairshare"] if acct_info else round(fs_pts / max(w_fs, 1), 6))
+            age_norm = sp["age_norm"] or round(age_pts / max(w_age, 1), 6)
+            in_sprio = True
+        else:
+            prio_val = priority
+            part_pts = w_part if prio_val >= w_part else 0
+            acct_fs_pts = acct_info["fairshare_points"] if acct_info else 0
+            fs_pts = min(acct_fs_pts, max(prio_val - part_pts, 0))
+            age_pts = max(prio_val - part_pts - fs_pts, 0)
+            qos_pts = 0
+            js_pts = 0
+            fs_norm = acct_info["fairshare"] if acct_info else round(fs_pts / max(w_fs, 1), 6)
+            age_norm = min(round(age_pts / max(w_age, 1), 6), 1.0)
+            in_sprio = False
+
+        eligible = status == "PENDING" and reason not in _BLOCKED_REASONS
+        jobs.append({
+            "id": job_id,
+            "name": name,
+            "owner": owner,
+            "account": account,
+            "qos": qos,
+            "partition": partition,
+            "gpus": gpu_request(gres),
+            "elapsed": elapsed,
+            "time_limit": time_limit,
+            "status": status,
+            "node": node if node != "(null)" else "",
+            "reason": reason,
+            "priority": prio_val,
+            "eligible": eligible,
+            "prio_breakdown": {
+                "fairshare": fs_pts,
+                "partition": part_pts,
+                "age": age_pts,
+                "qos": qos_pts,
+                "jobsize": js_pts,
+                "fairshare_norm": round(fs_norm, 6),
+                "age_norm": round(age_norm, 6),
+                "in_sprio": in_sprio,
+            },
+        })
+    return jobs
+
+
+def parse_partitions(raw: str) -> dict[str, dict]:
+    partitions: dict[str, dict] = {}
+    for line in raw.splitlines():
+        fields = parse_kv_line(line)
+        name = fields.get("PartitionName", "").strip()
+        if not name:
+            continue
+        allow_accounts = fields.get("AllowAccounts", "ALL").strip()
+        allow_groups = fields.get("AllowGroups", "ALL").strip()
+        partitions[name] = {
+            "name": name,
+            "allow_accounts": allow_accounts,
+            "allow_groups": allow_groups,
+            "restricted": allow_accounts.upper() not in {"ALL", ""},
+            "priority_job_factor": to_int(fields.get("PriorityJobFactor"), 1),
+            "priority_tier": to_int(fields.get("PriorityTier"), 1),
+            "max_time": fields.get("MaxTime", ""),
+            "preempt_mode": fields.get("PreemptMode", "OFF"),
+        }
+    return partitions
+
+
+_GENERIC_SHARED_ACCOUNTS = {
+    "root",
+    "ku",
+    "gl",
+    "exporter",
+    "ku--default-g",
+    "gl--default-g",
+    "ku--default-g-ipa",
+}
+
+
+def build_priority_payload(
+    config: dict,
+    all_jobs: list[dict],
+    accounts_share: dict[str, dict],
+    user_rows: list[dict],
+    ssh_user: str,
+    partitions_map: dict[str, dict],
+    assoc_limits: dict | None = None,
+) -> dict:
+    acct_job_stats: dict[str, dict] = {}
+    jobs_by_owner: dict[str, list[dict]] = {}
+    my_acct_job_counts: dict[str, list[int]] = {}
+    for job in all_jobs:
+        owner = job["owner"]
+        jobs_by_owner.setdefault(owner, []).append(job)
+        acct = job.get("account") or ""
+        if not acct:
+            continue
+        st = acct_job_stats.setdefault(
+            acct,
+            {"running_jobs": 0, "running_gpus": 0, "pending_jobs": 0, "pending_gpus": 0, "users": set()},
+        )
+        st["users"].add(owner)
+        is_running = job["status"] == "RUNNING"
+        if is_running:
+            st["running_jobs"] += 1
+            st["running_gpus"] += job["gpus"]
+        else:
+            st["pending_jobs"] += 1
+            st["pending_gpus"] += job["gpus"]
+        if ssh_user and owner == ssh_user:
+            counts = my_acct_job_counts.setdefault(acct, [0, 0, 0])
+            if is_running:
+                counts[0] += 1
+            else:
+                counts[1] += 1
+                counts[2] += job["gpus"]
+
+    # An unknown login name must match nothing, not rows/jobs with an empty user.
+    my_user_rows = [r for r in user_rows if ssh_user and r["user"] == ssh_user]
+    my_acct_names = {r["account"] for r in my_user_rows}
+    if ssh_user:
+        for job in jobs_by_owner.get(ssh_user, ()):
+            if job.get("account"):
+                my_acct_names.add(job["account"])
+
+    my_group_accounts = sorted(my_acct_names - _GENERIC_SHARED_ACCOUNTS) or sorted(my_acct_names)
+    my_group_acct_set = set(my_group_accounts)
+
+    group_member_rows = [r for r in user_rows if r["account"] in my_group_acct_set]
+    group_member_users = {r["user"] for r in group_member_rows if r["user"]} | ({ssh_user} if ssh_user else set())
+    for job in all_jobs:
+        if job.get("account") in my_group_acct_set and job.get("owner"):
+            group_member_users.add(job["owner"])
+
+    for job in all_jobs:
+        is_mine = bool(ssh_user) and job["owner"] == ssh_user
+        is_group = (job.get("account") in my_group_acct_set) or (job["owner"] in group_member_users)
+        job["is_mine"] = is_mine
+        job["is_group"] = is_group
+        job["is_teammate"] = is_group and not is_mine
+
+    group_members: list[dict] = []
+    seen_members: set[tuple[str, str]] = set()
+    for row in group_member_rows:
+        m_user = row["user"]
+        m_acct = row["account"]
+        if not m_user or (m_acct, m_user) in seen_members:
+            continue
+        seen_members.add((m_acct, m_user))
+        m_jobs = jobs_by_owner.get(m_user, ())
+        m_run_jobs = 0
+        m_run_gpus = 0
+        m_pend_jobs = 0
+        m_pend_gpus = 0
+        for j in m_jobs:
+            if j["status"] == "RUNNING":
+                m_run_jobs += 1
+                m_run_gpus += j["gpus"]
+            else:
+                m_pend_jobs += 1
+                m_pend_gpus += j["gpus"]
+        acct_raw = max(row.get("account_raw_usage", 0), 1)
+        usage_share_pct = round(min((row["raw_usage"] / acct_raw) * 100.0, 100.0), 1) if row.get("account_raw_usage", 0) > 0 else 0.0
+        group_members.append({
+            "user": m_user,
+            "account": m_acct,
+            "is_me": bool(ssh_user) and m_user == ssh_user,
+            "raw_usage": row["raw_usage"],
+            "raw_usage_hours": row["raw_usage_hours"],
+            "account_raw_usage_hours": row.get("account_raw_usage_hours", 0.0),
+            "usage_share_pct": usage_share_pct,
+            "fairshare": row["fairshare"],
+            "fairshare_points": row["fairshare_points"],
+            "running_jobs": m_run_jobs,
+            "running_gpus": m_run_gpus,
+            "pending_jobs": m_pend_jobs,
+            "pending_gpus": m_pend_gpus,
+            "total_jobs": m_run_jobs + m_pend_jobs,
+        })
+
+    group_members.sort(
+        key=lambda m: (
+            0 if m["is_me"] else 1,
+            -m["total_jobs"],
+            -m["running_gpus"],
+            -m["raw_usage"],
+            m["user"],
+        )
+    )
+
+    group_jobs_all = [j for j in all_jobs if j.get("is_group")]
+    teammate_jobs_all = [j for j in all_jobs if j.get("is_teammate")]
+    primary_group_acct = my_group_accounts[0] if my_group_accounts else ""
+    primary_group_info = accounts_share.get(primary_group_acct, {})
+    group_summary = {
+        "accounts": my_group_accounts,
+        "primary_account": primary_group_acct,
+        "fairshare_points": primary_group_info.get("fairshare_points", 0),
+        "base_priority": primary_group_info.get("base_priority", 0),
+        "account_raw_usage_hours": primary_group_info.get("raw_usage_hours", 0.0),
+        "effectv_usage": primary_group_info.get("effectv_usage", 0.0),
+        "member_count": len(group_members),
+        "active_member_count": sum(1 for m in group_members if m["total_jobs"] > 0),
+        "total_jobs": len(group_jobs_all),
+        "running_jobs": sum(1 for j in group_jobs_all if j["status"] == "RUNNING"),
+        "running_gpus": sum(j["gpus"] for j in group_jobs_all if j["status"] == "RUNNING"),
+        "pending_jobs": sum(1 for j in group_jobs_all if j["status"] != "RUNNING"),
+        "pending_gpus": sum(j["gpus"] for j in group_jobs_all if j["status"] != "RUNNING"),
+        "teammate_total_jobs": len(teammate_jobs_all),
+        "teammate_running_jobs": sum(1 for j in teammate_jobs_all if j["status"] == "RUNNING"),
+        "teammate_running_gpus": sum(j["gpus"] for j in teammate_jobs_all if j["status"] == "RUNNING"),
+        "teammate_pending_jobs": sum(1 for j in teammate_jobs_all if j["status"] != "RUNNING"),
+        "teammate_pending_gpus": sum(j["gpus"] for j in teammate_jobs_all if j["status"] != "RUNNING"),
+        "members": group_members,
+    }
+
+    enriched_user_accounts = []
+    seen_user_accts = set()
+    for row in my_user_rows:
+        acct_name = row["account"]
+        if acct_name in seen_user_accts:
+            continue
+        seen_user_accts.add(acct_name)
+        my_running, my_pending, my_pending_gpus = my_acct_job_counts.get(acct_name, (0, 0, 0))
+        grp_st = acct_job_stats.get(acct_name, {"running_jobs": 0, "running_gpus": 0, "pending_jobs": 0, "pending_gpus": 0})
+        submit_block = _submit_block(assoc_limits, acct_name, ssh_user)
+        enriched_user_accounts.append({
+            **row,
+            "can_submit": not submit_block,
+            "submit_block": submit_block,
+            "my_running_jobs": my_running,
+            "my_pending_jobs": my_pending,
+            "my_pending_gpus": my_pending_gpus,
+            "group_running_jobs": grp_st["running_jobs"],
+            "group_running_gpus": grp_st["running_gpus"],
+            "group_pending_jobs": grp_st["pending_jobs"],
+            "group_pending_gpus": grp_st["pending_gpus"],
+        })
+    enriched_user_accounts.sort(key=lambda x: (not x["can_submit"], -x["base_priority"], x["account"]))
+
+    pending_jobs = [j for j in all_jobs if j["status"] != "RUNNING"]
+    pending_jobs.sort(key=lambda j: (-j["priority"], 0 if j["eligible"] else 1, j["id"]))
+
+    groups_map: dict[tuple, dict] = {}
+    for job in pending_jobs:
+        key = (job["owner"], job["account"], job["partition"], job["priority"], job["reason"], job["eligible"])
+        if key not in groups_map:
+            groups_map[key] = {
+                "owner": job["owner"],
+                "account": job["account"],
+                "partition": job["partition"],
+                "priority": job["priority"],
+                "reason": job["reason"],
+                "eligible": job["eligible"],
+                "is_mine": job.get("is_mine", False),
+                "is_group": job.get("is_group", False),
+                "is_teammate": job.get("is_teammate", False),
+                "job_count": 0,
+                "total_gpus": 0,
+                "sample_job_id": job["id"],
+                "sample_job_name": job["name"],
+                "time_limit": job.get("time_limit", ""),
+                "prio_breakdown": job["prio_breakdown"],
+                "job_ids": [],
+            }
+        grp = groups_map[key]
+        grp["job_count"] += 1
+        grp["total_gpus"] += job["gpus"]
+        if len(grp["job_ids"]) < 6:
+            grp["job_ids"].append(job["id"])
+
+    queue_groups = list(groups_map.values())
+    queue_groups.sort(key=lambda g: (-g["priority"], 0 if g["eligible"] else 1, g["sample_job_id"]))
+
+    eligible_rank = 0
+    cum_eligible_gpus = 0
+    cum_eligible_jobs = 0
+    for grp in queue_groups:
+        grp["gpus_ahead"] = cum_eligible_gpus
+        grp["jobs_ahead"] = cum_eligible_jobs
+        if grp["eligible"]:
+            eligible_rank += 1
+            grp["eligible_rank"] = eligible_rank
+            cum_eligible_gpus += grp["total_gpus"]
+            cum_eligible_jobs += grp["job_count"]
+        else:
+            grp["eligible_rank"] = None
+
+    my_pending_groups = [g for g in queue_groups if g["is_mine"]]
+    my_top_pending = my_pending_groups[0] if my_pending_groups else None
+    # Accounts that cannot accept jobs sort last and are never the "best" one.
+    my_best_acct = next((a for a in enriched_user_accounts if a["can_submit"]), None)
+    my_active_acct = (
+        next((a for a in enriched_user_accounts if a["my_pending_jobs"] > 0 or a["my_running_jobs"] > 0), None)
+        or my_best_acct
+        or (enriched_user_accounts[0] if enriched_user_accounts else None)
+    )
+
+    accounts_list: list[dict] = []
+    for acct_name, info in accounts_share.items():
+        if acct_name in {"root", "ku", "gl", "exporter", "gl--default-g", "ku--default-g-ipa"}:
+            continue
+        st = acct_job_stats.get(acct_name, {"running_jobs": 0, "running_gpus": 0, "pending_jobs": 0, "pending_gpus": 0, "users": set()})
+        is_active = st["running_jobs"] > 0 or st["pending_jobs"] > 0
+        is_mine = acct_name in my_acct_names
+        if not is_active and not is_mine and info["raw_usage"] == 0:
+            continue
+        accounts_list.append({
+            **info,
+            "is_mine": is_mine,
+            "is_active": is_active,
+            "running_jobs": st["running_jobs"],
+            "running_gpus": st["running_gpus"],
+            "pending_jobs": st["pending_jobs"],
+            "pending_gpus": st["pending_gpus"],
+            "active_users_count": len(st["users"]),
+        })
+
+    accounts_list.sort(
+        key=lambda a: (
+            0 if (a["is_active"] or a["is_mine"]) else 1,
+            -a["fairshare_points"],
+            -a["running_gpus"],
+            a["account"],
+        )
+    )
+
+    summary = {
+        "ssh_user": ssh_user,
+        "my_current_priority": (
+            my_top_pending["priority"]
+            if my_top_pending
+            else (my_active_acct["base_priority"] if my_active_acct else 0)
+        ),
+        "my_current_account": (
+            my_top_pending["account"]
+            if my_top_pending
+            else (my_active_acct["account"] if my_active_acct else "")
+        ),
+        "my_best_account": my_best_acct["account"] if my_best_acct else "",
+        "my_best_base_priority": my_best_acct["base_priority"] if my_best_acct else 0,
+        "my_best_fairshare_points": my_best_acct["fairshare_points"] if my_best_acct else 0,
+        "my_eligible_rank": my_top_pending["eligible_rank"] if my_top_pending else None,
+        "my_gpus_ahead": my_top_pending["gpus_ahead"] if my_top_pending else cum_eligible_gpus,
+        "my_jobs_ahead": my_top_pending["jobs_ahead"] if my_top_pending else cum_eligible_jobs,
+        "my_pending_jobs": sum(g["job_count"] for g in my_pending_groups),
+        "my_pending_gpus": sum(g["total_gpus"] for g in my_pending_groups),
+        "total_pending_groups": len(queue_groups),
+        "eligible_groups_count": eligible_rank,
+        "eligible_jobs_count": cum_eligible_jobs,
+        "eligible_gpus_total": cum_eligible_gpus,
+        "highest_pending_priority": queue_groups[0]["priority"] if queue_groups else 0,
+        "lowest_pending_priority": queue_groups[-1]["priority"] if queue_groups else 0,
+    }
+
+    return {
+        "config": config,
+        "summary": summary,
+        "group": group_summary,
+        "user_accounts": enriched_user_accounts,
+        "queue_groups": queue_groups,
+        "accounts": accounts_list[:60],
+        "partitions": list(partitions_map.values()),
+    }
+
+
+_DOWN_STATES = {
+    "DOWN",
+    "FAIL",
+    "FAILING",
+    "INVAL",
+    "NOT_RESPONDING",
+    "POWER_DOWN",
+    "POWERED_DOWN",
+    "POWERING_DOWN",
+}
+_DRAIN_STATES = {
+    "DRAIN",
+    "DRAINED",
+    "DRAINING",
+    "MAINT",
+    "REBOOT_REQUESTED",
+    "REBOOT_ISSUED",
+}
+
+
+def classify_node_state(
+    state: str,
+    reason: str,
+    node_partitions: list[str] | None = None,
+    partitions_map: dict[str, dict] | None = None,
+) -> dict:
+    raw_state = (state or "").upper().strip()
+    tokens = {tok.rstrip("*~$#@!") for tok in raw_state.split("+") if tok}
+    reason_raw = (reason or "").strip()
+    if reason_raw.lower() in {"none", "(null)"}:
+        reason_raw = ""
+    reason_short = _REASON_BRACKET_RE.sub("", reason_raw).strip()
+    parts_list = node_partitions or []
+    pmap = partitions_map or {}
+
+    if tokens & _DOWN_STATES or "*" in raw_state:
+        return {
+            "mode": "down",
+            "badge": "DOWN",
+            "label": "节点离线 (DOWN)",
+            "reason": reason_raw,
+            "reason_short": reason_short or "节点无响应或已下线",
+            "planned": False,
+        }
+    if tokens & _DRAIN_STATES:
+        if "MAINT" in tokens:
+            badge, label = "MAINT", "系统维护中 (MAINT)"
+        elif "REBOOT_REQUESTED" in tokens or "REBOOT_ISSUED" in tokens:
+            badge, label = "REBOOT", "等待重启维护"
+        else:
+            badge, label = "DRAIN", "维护排空中 (DRAIN)"
+        return {
+            "mode": "drain",
+            "badge": badge,
+            "label": label,
+            "reason": reason_raw,
+            "reason_short": reason_short or "暂停接收新任务",
+            "planned": False,
+        }
+    if "RESERVED" in tokens:
+        return {
+            "mode": "reserved",
+            "badge": "RESV",
+            "label": "节点预留 (RESERVED)",
+            "reason": reason_raw,
+            "reason_short": reason_short or "资源已预留",
+            "planned": False,
+        }
+
+    restricted_parts = [pmap[p] for p in parts_list if p in pmap and pmap[p].get("restricted")]
+    unrestricted_parts = [p for p in parts_list if p not in pmap or not pmap[p].get("restricted")]
+    if restricted_parts and not unrestricted_parts:
+        part = restricted_parts[0]
+        accounts = part["allow_accounts"]
+        return {
+            "mode": "restricted",
+            "badge": "ADMIN",
+            "label": f"受限分区 ({part['name']})",
+            "reason": f"Partition {part['name']} AllowAccounts={accounts}",
+            "reason_short": f"仅限 {accounts} 账户",
+            "planned": False,
+        }
+
+    return {
+        "mode": "normal",
+        "badge": "PLANNED" if "PLANNED" in tokens else "",
+        "label": "",
+        "reason": reason_raw,
+        "reason_short": reason_short,
+        "planned": "PLANNED" in tokens,
+    }
+
+
+def parse_nodes(
+    raw: str,
+    jobs: list[dict],
+    partitions_map: dict[str, dict] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    nodes: list[dict] = []
+    gpus: list[dict] = []
+    jobs_by_node: dict[str, list[dict]] = {}
+    for job in jobs:
+        if job["status"] == "RUNNING" and job["node"]:
+            jobs_by_node.setdefault(job["node"], []).append(job)
+
+    for line in raw.splitlines():
+        fields = parse_kv_line(line)
+        gres = fields.get("Gres", "")
+        if "gpu" not in gres.lower():
+            continue
+        node_name = fields.get("NodeName", "unknown")
+        cfg_tres = fields.get("CfgTRES", "")
+        total = _gpu_count_from_tres(cfg_tres) or _gpu_count_from_gres(gres)
+        allocated = _gpu_count_from_tres(fields.get("AllocTRES", ""))
+        cpu_total = _cpu_count_from_tres(cfg_tres)
+        cpu_allocated = min(_cpu_count_from_tres(fields.get("AllocTRES", "")), cpu_total)
+        cpu_free = cpu_total - cpu_allocated
+        state = fields.get("State", "").upper()
+        reason = fields.get("Reason", "")
+        node_partitions = [p.strip() for p in fields.get("Partitions", "").split(",") if p.strip()]
+        state_info = classify_node_state(state, reason, node_partitions, partitions_map)
+        node_jobs = jobs_by_node.get(node_name, [])
+        allocated_jobs: list[dict] = []
+        for job in node_jobs:
+            allocated_jobs.extend([job] * max(job["gpus"], 1))
+        model = _model_from_gres(gres)
+        # An idle GPU is "stranded" when the node no longer has its per-GPU
+        # share of cores left (64 cores / 8 GPUs = 8 on Madar): jobs asking
+        # for more cores per GPU use up the CPUs and leave GPUs unschedulable.
+        cpus_per_gpu = cpu_total // total if total else 0
+        idle_gpus = max(total - allocated, 0) if state_info["mode"] == "normal" else 0
+        usable_gpus = cpu_free // cpus_per_gpu if cpus_per_gpu else idle_gpus
+        stranded_gpus = max(idle_gpus - usable_gpus, 0)
+        nodes.append({
+            "name": node_name,
+            "model": model,
+            "total": total,
+            "allocated": allocated,
+            "cpu_total": cpu_total,
+            "cpu_allocated": cpu_allocated,
+            "cpu_free": cpu_free,
+            "cpus_per_gpu": cpus_per_gpu,
+            "stranded_gpus": stranded_gpus,
+            "state": state,
+            "partitions": node_partitions,
+            "mode": state_info["mode"],
+            "reason": state_info["reason_short"],
+            "reason_full": state_info["reason"],
+        })
+        for index in range(total):
+            job = allocated_jobs[index] if index < len(allocated_jobs) else None
+            busy = index < allocated or job is not None
+            if busy:
+                status = "busy"
+                substatus = state_info["mode"]
+                utilization = 100
+                util_display = "100%"
+                util_label = f"ALLOC · {state_info['badge']}" if state_info["mode"] != "normal" else "ALLOC"
+                process = job["name"] if job else "Allocated by Slurm"
+                owner = job["owner"] if job else state_info["reason_short"]
+            elif state_info["mode"] in {"down", "drain", "reserved", "restricted"}:
+                status = "maintenance"
+                substatus = state_info["mode"]
+                utilization = 0
+                util_display = state_info["badge"]
+                util_label = (
+                    "OFFLINE"
+                    if state_info["mode"] == "down"
+                    else ("受限分区" if state_info["mode"] == "restricted" else "不可调度")
+                )
+                process = state_info["label"]
+                owner = state_info["reason_short"]
+            else:
+                status = "idle"
+                substatus = "planned" if state_info["planned"] else "idle"
+                utilization = 0
+                util_display = "0%"
+                util_label = "ALLOC · PLANNED" if state_info["planned"] else "ALLOC"
+                process = "Available (已预排期)" if state_info["planned"] else "Available"
+                owner = ""
+
+            gpus.append({
+                "id": f"{node_name} / GPU {index + 1:02d}",
+                "node": node_name,
+                "model": model,
+                "utilization": utilization,
+                "util_display": util_display,
+                "util_label": util_label,
+                "memory_used": None,
+                "memory_total": _GPU_MEMORY_GB.get(model),
+                "temperature": None,
+                "power": None,
+                "power_limit": None,
+                "status": status,
+                "substatus": substatus,
+                "node_state": state,
+                "node_reason": state_info["reason"] or state_info["reason_short"],
+                "process": process,
+                "owner": owner,
+            })
+    return nodes, gpus

@@ -1,0 +1,20 @@
+# 更新记录
+
+## 1.1.0 — 跨平台
+
+- 单文件 `server.py` 拆分为平台无关的 `core/watchmadar` 包（远程命令、SSH、解析、采集缓存、HTTP、设置、路径），
+  各操作系统差异集中到 `core/watchmadar/platforms/`。`python server.py` 用法不变。
+- macOS / Linux：配置与日志改放各平台标准位置（macOS 为 `~/Library/Application Support/MadarDashboard`），
+  新增 POSIX 文件锁单实例（`--single-instance`）、SIGTERM 平滑退出、双击启动脚本 `scripts/macos/start-madar.command`。
+- 新增 Tauri v2 桌面版 `apps/desktop`：原生窗口、菜单栏/托盘显示空闲 GPU 数、单实例、关闭窗口后台运行；
+  Python 核心以 `--sidecar` 模式打包随行（`packaging/sidecar/build_sidecar.py`）。
+- 前端：修复 Safari / WebKit 在大屏（≥1750×800，UI 放大档位）下页面只占窗口部分高度的问题
+  （WebKit 不对 vh 单位应用 CSS zoom，Chromium 会；现在运行时检测）。Chrome / Edge 下显示不变。
+- 构建：Windows 托盘 exe 的脚本移到 `packaging/windows/build_exe.py`，中间文件放到 `build/windows/`。
+- 测试：离线假集群 + 原版接口输出黄金文件 + 单元测试；GitHub Actions 在 Ubuntu / macOS、Python 3.9 / 3.12 上运行，
+  打 tag 时构建 macOS / Windows / Linux 安装包。
+- 去掉未使用的 `_STORAGE_INIT_COMMAND`；HTTP 静态文件只从 `web/` 目录提供（原来源码目录下的其他文件也能被访问到）。
+
+## 1.0.0
+
+- Windows 托盘版首个版本。

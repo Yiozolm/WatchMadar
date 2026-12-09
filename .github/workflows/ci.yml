@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # 3.9 is the python3 that ships with the Xcode command line tools on macOS.
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit, runtime and API regression tests (offline fake cluster)
+        run: python -m unittest discover -s tests -v
+
+  desktop:
+    name: Desktop app (${{ matrix.name }})
+    needs: test
+    # Packaging takes a while: run it for version tags and on demand.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-latest
+            bundles: app,dmg
+            artifact: apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          - name: Windows x64
+            os: windows-latest
+            bundles: nsis
+            artifact: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          - name: Linux x64
+            os: ubuntu-22.04
+            bundles: deb,appimage
+            artifact: |
+              apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+              apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - name: Build the core sidecar (PyInstaller)
+        run: |
+          python -m pip install pyinstaller
+          python packaging/sidecar/build_sidecar.py
+      - name: Build the app
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run tauri build -- --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: madar-monitor-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
+  windows-exe:
+    name: Windows tray .exe
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyinstaller
+      - run: python packaging/windows/build_exe.py --onedir --zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: madar-dashboard-windows-exe
+          path: dist/*.zip
+          if-no-files-found: error

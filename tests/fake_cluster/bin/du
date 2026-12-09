@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake "du -sk -x PATH": size in KiB from data/du.txt, keyed by the entry's name.
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+for target; do :; done
+name="$(basename "$target")"
+kb="$(awk -v n="$name" '$1 == n { print $2; exit }' "$D/du.txt")"
+printf '%s\t%s\n' "${kb:-4}" "$target"
