@@ -17,12 +17,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        # 3.9 is the python3 that ships with the Xcode command line tools on macOS.
-        python: ["3.9", "3.12"]
+        include:
+          # 3.9 is the python3 that ships with the Xcode command line tools on macOS.
+          # (GitHub's current Ubuntu image no longer provides 3.9.)
+          - { os: macos-latest, python: "3.9" }
+          - { os: macos-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.12" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Unit, runtime and API regression tests (offline fake cluster)
@@ -53,11 +56,11 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/deb/*.deb
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
           cache: npm
@@ -80,7 +83,7 @@ jobs:
         run: |
           npm ci
           npm run tauri build -- --bundles ${{ matrix.bundles }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: madar-monitor-${{ runner.os }}-${{ runner.arch }}
           path: ${{ matrix.artifact }}
@@ -92,13 +95,13 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python -m pip install pyinstaller
       - run: python packaging/windows/build_exe.py --onedir --zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: madar-dashboard-windows-exe
           path: dist/*.zip

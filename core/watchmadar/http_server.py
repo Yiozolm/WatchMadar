@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import socket
+import socketserver
 import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -265,7 +266,13 @@ class DashboardServer(ThreadingHTTPServer):
     def server_bind(self):
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # Bind like TCPServer, but skip HTTPServer's socket.getfqdn(host): that
+        # reverse DNS lookup can stall start-up for ~30 s on some Macs (seen on
+        # GitHub's macOS runners). server_name is only used by CGI, not here.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
 
 
 def bind_free_port(host: str, start: int, attempts: int = PORT_PROBE_LIMIT) -> DashboardServer:

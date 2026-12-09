@@ -13,6 +13,9 @@
 - 构建：Windows 托盘 exe 的脚本移到 `packaging/windows/build_exe.py`，中间文件放到 `build/windows/`。
 - 测试：离线假集群 + 原版接口输出黄金文件 + 单元测试；GitHub Actions 在 Ubuntu / macOS、Python 3.9 / 3.12 上运行，
   打 tag 时构建 macOS / Windows / Linux 安装包。
+- 本地服务绑定端口时不再做 127.0.0.1 的反向 DNS 查询（Python `HTTPServer` 默认会做）。这一步在部分 Mac 上会卡约 30 秒，
+  让网页版和桌面版启动很慢；GitHub 的 macOS 机器上能稳定复现。
+- CI：Python 3.9 只在 macOS 上测（Ubuntu 新镜像已不提供 3.9）；GitHub Actions 升级到 Node 24 版本。
 - 去掉未使用的 `_STORAGE_INIT_COMMAND`；HTTP 静态文件只从 `web/` 目录提供（原来源码目录下的其他文件也能被访问到）。
 
 ## 1.0.0

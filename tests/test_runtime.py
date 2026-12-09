@@ -105,6 +105,20 @@ class PosixGuardTest(unittest.TestCase):
         third.release()
 
 
+class ServerBindTest(unittest.TestCase):
+    def test_bind_skips_the_reverse_dns_lookup(self):
+        """HTTPServer's socket.getfqdn() stalled start-up ~30 s on macOS CI; it must not run."""
+        from watchmadar import http_server
+
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup during bind")):
+            server = http_server.bind_free_port("127.0.0.1", 18970)
+        try:
+            self.assertEqual(server.server_name, "127.0.0.1")
+            self.assertGreaterEqual(server.server_port, 18970)
+        finally:
+            server.server_close()
+
+
 @unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")
 class SidecarProtocolTest(unittest.TestCase):
     """What the desktop app relies on: a READY line, and exit when stdin closes."""
@@ -118,7 +132,7 @@ class SidecarProtocolTest(unittest.TestCase):
         )
         try:
             ready = None
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 60  # generous for slow CI machines
             while ready is None and time.monotonic() < deadline:
                 line = proc.stdout.readline().decode("utf-8")
                 if not line:
@@ -135,7 +149,9 @@ class SidecarProtocolTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-            proc.stdout.close()
+            for stream in (proc.stdin, proc.stdout):
+                if not stream.closed:
+                    stream.close()
 
 
 if __name__ == "__main__":

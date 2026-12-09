@@ -105,14 +105,19 @@ def capture(out: Path, cmd_template: list[str], cwd: str | None = None) -> Path:
     base = f"http://127.0.0.1:{port}"
     results: dict = {}
     try:
-        for _ in range(100):
+        started = time.monotonic()
+        while True:
             try:
                 if request(base, "/health")[0] == 200:
                     break
             except OSError:
-                time.sleep(0.1)
-        else:
-            raise RuntimeError("server did not start: " + (work / "server.log").read_text())
+                pass
+            if time.monotonic() - started > 60 or proc.poll() is not None:
+                raise RuntimeError("server did not start: " + (work / "server.log").read_text())
+            time.sleep(0.1)
+        startup_s = time.monotonic() - started
+        if startup_s > 5:
+            print(f"warning: the server took {startup_s:.1f}s to start")
 
         status, headers, body = request(base, "/health")
         results["health"] = {"status": status, "body": body.decode(), "content_type": headers.get("Content-Type")}
