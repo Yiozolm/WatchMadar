@@ -1,0 +1,281 @@
+"""The local HTTP server: the web UI's static files plus a small JSON API.
+
+=========================  ==================================================
+``GET /``                  the dashboard (``web/index.html`` and its assets)
+``GET /api/metrics``       current payload (``?force=1`` probes right away)
+``GET /health``            liveness check
+``GET/POST /api/settings`` read / save the collector settings
+``POST /api/test-connection``  try unsaved SSH settings once
+=========================  ==================================================
+
+It binds 127.0.0.1 by default. POST bodies must be ``application/json``: a
+page on another origin cannot send that without a CORS preflight, which this
+server never approves, so other websites cannot change the settings.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import socket
+import sys
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import paths
+from .collector import load_metrics_response, update_settings
+from .settings import get_settings
+from .ssh import test_connection
+
+# How many ports above the requested one to try before giving up.
+PORT_PROBE_LIMIT = 50
+
+_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+_STATIC_ASSETS: dict[str, dict] = {}
+_STATIC_LOCK = threading.Lock()
+_STATIC_SPEC = (
+    ("/index.html", "index.html", "text/html; charset=utf-8", True),
+    ("/styles.css", "styles.css", "text/css; charset=utf-8", True),
+    ("/app.js", "app.js", "application/javascript; charset=utf-8", True),
+    ("/logo.png", "logo.png", "image/png", False),
+)
+
+
+def _get_static_asset(url_path: str) -> dict | None:
+    target = "/index.html" if url_path == "/" else ("/logo.png" if url_path == "/favicon.ico" else url_path)
+    asset = _STATIC_ASSETS.get(target)
+    if asset is not None:
+        return asset
+    with _STATIC_LOCK:
+        if target in _STATIC_ASSETS:
+            return _STATIC_ASSETS[target]
+        for route, filename, content_type, compressible in _STATIC_SPEC:
+            if route == target:
+                file_path = paths.web_root() / filename
+                if not file_path.is_file():
+                    return None
+                raw = file_path.read_bytes()
+                etag = f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+                gz = gzip.compress(raw, compresslevel=6) if compressible else b""
+                entry = {
+                    "raw": raw,
+                    "gzip": gz,
+                    "etag": etag,
+                    "content_type": content_type,
+                    "compressible": compressible,
+                }
+                _STATIC_ASSETS[route] = entry
+                return entry
+    return None
+
+
+def warm_static_assets() -> None:
+    for route, _, _, _ in _STATIC_SPEC:
+        _get_static_asset(route)
+
+
+class DashboardHandler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(paths.web_root()), **kwargs)
+
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+    def _write_bytes(
+        self,
+        payload: bytes,
+        content_type: str,
+        cache_control: str | None = None,
+        etag: str | None = None,
+        is_gzip: bool = False,
+        vary_encoding: bool = False,
+    ) -> None:
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
+            if etag:
+                self.send_header("ETag", etag)
+            if vary_encoding:
+                self.send_header("Vary", "Accept-Encoding")
+            if is_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
+            super().end_headers()
+            self.wfile.write(payload)
+        except _DISCONNECT_ERRORS:
+            return
+
+    def _write_not_modified(self, etag: str) -> None:
+        try:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            super().end_headers()
+        except _DISCONNECT_ERRORS:
+            return
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+    def do_GET(self):  # noqa: N802 - stdlib API name
+        parsed = urlparse(self.path)
+        path = parsed.path
+        accept_gzip = self._accepts_gzip()
+
+        if path == "/api/metrics":
+            query = parse_qs(parsed.query)
+            force = query.get("force", ["0"])[0] == "1"
+            _, data, is_gz = load_metrics_response(force=force, accept_gzip=accept_gzip)
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=is_gz,
+                vary_encoding=True,
+            )
+            return
+
+        if path == "/api/settings":
+            raw = json.dumps(get_settings(), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            is_gz = data is not raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=is_gz,
+                vary_encoding=True,
+            )
+            return
+
+        if path == "/health":
+            self._write_bytes(b'{"status":"ok"}', "application/json")
+            return
+
+        asset = _get_static_asset(path)
+        if asset is not None:
+            if self.headers.get("If-None-Match") == asset["etag"]:
+                self._write_not_modified(asset["etag"])
+                return
+            use_gz = accept_gzip and asset["compressible"] and bool(asset["gzip"])
+            data = asset["gzip"] if use_gz else asset["raw"]
+            self._write_bytes(
+                data,
+                asset["content_type"],
+                cache_control="no-cache",
+                etag=asset["etag"],
+                is_gzip=use_gz,
+                vary_encoding=asset["compressible"],
+            )
+            return
+
+        try:
+            super().do_GET()
+        except _DISCONNECT_ERRORS:
+            return
+
+    def _read_json_body(self) -> dict | None:
+        """Return the JSON object in the request body, or ``None`` after
+        answering with an error.
+
+        Only ``application/json`` is accepted: a page on another origin cannot
+        send that content type without a CORS preflight, which this server
+        never approves, so other sites cannot change the SSH settings.
+        """
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415, "Content-Type must be application/json")
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            self.send_error(400, "Request body must be a JSON object")
+            return None
+        return body
+
+    def do_POST(self):  # noqa: N802 - stdlib API name
+        path = urlparse(self.path).path
+        accept_gzip = self._accepts_gzip()
+        if path == "/api/settings":
+            body = self._read_json_body()
+            if body is None:
+                return
+            updated = update_settings(body)
+            raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+        if path == "/api/test-connection":
+            body = self._read_json_body()
+            if body is None:
+                return
+            raw = json.dumps(test_connection(body), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+        self.send_error(404)
+
+    def handle(self):
+        try:
+            super().handle()
+        except _DISCONNECT_ERRORS:
+            return
+
+    def finish(self):
+        try:
+            super().finish()
+        except _DISCONNECT_ERRORS:
+            return
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("MADAR_DASHBOARD_QUIET") == "1" or sys.stderr is None:
+            return
+        super().log_message(fmt, *args)
+
+
+class DashboardServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets two processes bind the same port, which
+    # would make the free-port probe succeed on a port that is already taken.
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def bind_free_port(host: str, start: int, attempts: int = PORT_PROBE_LIMIT) -> DashboardServer:
+    """Bind the first free port at or above ``start``."""
+    last_error: OSError | None = None
+    for port in range(start, min(start + attempts, 65536)):
+        try:
+            return DashboardServer((host, port), DashboardHandler)
+        except OSError as exc:
+            last_error = exc
+    raise SystemExit(
+        f"No free port in {start}-{min(start + attempts, 65536) - 1} on {host}: {last_error}"
+    )

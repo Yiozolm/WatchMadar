@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Offline stand-in for ``ssh``: a fake Madar login node for tests and UI work.
+
+Point the collector at it with ``MADAR_SSH_BIN=/path/to/fake_cluster/ssh``.
+It accepts the arguments the collector passes to OpenSSH, then runs the
+remote command locally with ``bash``. The Slurm, ``df`` and ``du`` commands
+in it resolve to the stubs in ``bin/``, which print the canned output in
+``data/``. Nothing here talks to a real cluster.
+
+Host names that simulate failures: fail-auth, fail-dns, fail-refused,
+fail-timeout, fail-hostkey, fail-unreachable, fail-hang (never answers).
+
+Environment:
+  MADAR_FAKE_ROOT       where the fake $HOME and /dpc live
+                        (default /tmp/madar-fake-cluster)
+  MADAR_FAKE_SSH_DELAY  seconds to wait before answering (default 0)
+  MADAR_FAKE_SSH_LOG    append one JSON line per call to this file
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+BIN = HERE / "bin"
+
+# OpenSSH options that take a value.
+_VALUE_OPTIONS = {"-o", "-F", "-p", "-i", "-l", "-J", "-b", "-c", "-D", "-E", "-L", "-R", "-S", "-W", "-m", "-O", "-Q", "-w", "-B", "-e", "-I"}
+
+_FAILURES = {
+    "fail-auth": "{target}: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).",
+    "fail-dns": "ssh: Could not resolve hostname {host}: Name or service not known",
+    "fail-refused": "ssh: connect to host {host} port 22: Connection refused",
+    "fail-timeout": "ssh: connect to host {host} port 22: Connection timed out",
+    "fail-hostkey": "Host key verification failed.",
+    "fail-unreachable": "ssh: connect to host {host} port 22: Network is unreachable",
+}
+
+
+def _parse(argv: list[str]) -> tuple[dict[str, list[str]], str, str]:
+    options: dict[str, list[str]] = {}
+    i = 0
+    while i < len(argv) and argv[i].startswith("-"):
+        flag = argv[i]
+        if flag in _VALUE_OPTIONS and i + 1 < len(argv):
+            options.setdefault(flag, []).append(argv[i + 1])
+            i += 2
+        else:
+            options.setdefault(flag, []).append("")
+            i += 1
+    if i >= len(argv):
+        raise SystemExit("usage: ssh [options] destination [command]")
+    return options, argv[i], " ".join(argv[i + 1 :])
+
+
+def _prepare_root(root: Path, user: str) -> tuple[Path, Path]:
+    home = root / "home" / user
+    dpc = root / "dpc"
+    home.mkdir(parents=True, exist_ok=True)
+    for line in (DATA / "du.txt").read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        entry = home / parts[0]
+        if len(parts) > 2 and parts[2] == "f":
+            entry.touch(exist_ok=True)
+        else:
+            entry.mkdir(exist_ok=True)
+    for name in (DATA / "dpc_dirs.txt").read_text(encoding="utf-8").split():
+        (dpc / name).mkdir(parents=True, exist_ok=True)
+    return home, dpc
+
+
+def main() -> int:
+    options, target, command = _parse(sys.argv[1:])
+    host = target.rsplit("@", 1)[-1]
+
+    log_path = os.environ.get("MADAR_FAKE_SSH_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"options": options, "target": target, "command": command}) + "\n")
+
+    if host in _FAILURES:
+        print(_FAILURES[host].format(host=host, target=target), file=sys.stderr)
+        return 255
+    if host == "fail-hang":
+        time.sleep(3600)
+        return 255
+
+    delay = float(os.environ.get("MADAR_FAKE_SSH_DELAY") or 0)
+    if delay > 0:
+        time.sleep(delay)
+    if not command:
+        print("fake ssh: interactive sessions are not supported", file=sys.stderr)
+        return 255
+
+    user = (DATA / "user.txt").read_text(encoding="utf-8").strip()
+    root = Path(os.environ.get("MADAR_FAKE_ROOT") or "/tmp/madar-fake-cluster")
+    home, dpc = _prepare_root(root, user)
+
+    env = dict(os.environ)
+    env.update({
+        "PATH": f"{BIN}{os.pathsep}{env.get('PATH', '')}",
+        "HOME": str(home),
+        "USER": user,
+        "LOGNAME": user,
+        "FAKE_CLUSTER_DATA": str(DATA),
+        "FAKE_DPC": str(dpc),
+    })
+    # The collector checks for project directories under /dpc; keep that on the fake root.
+    command = command.replace('-d "/dpc/', '-d "$FAKE_DPC/')
+    return subprocess.run(["bash", "-c", command], env=env, cwd=str(home), check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

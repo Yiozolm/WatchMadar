@@ -1,0 +1,10 @@
+.conda 17825792
+projects 9437184
+.cache 6815744
+datasets 4194304
+.local 1048576
+.vscode-server 786432
+outputs 524288
+notebooks 65536
+scripts 2048
+.bashrc 4 f

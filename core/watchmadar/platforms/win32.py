@@ -1,20 +1,20 @@
-"""Lightweight Windows system tray & single-instance helper (pure ctypes).
+"""Windows notification-area icon and single-instance mutex (pure ctypes).
 
 Avoids heavy GUI/imaging dependencies (no Tkinter/Pillow/pystray) so the
-packaged .exe starts quickly and stays small.
+packaged .exe starts quickly and stays small. Loaded only on Windows, through
+:class:`watchmadar.platforms.windows.WindowsPlatform`.
 """
 
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
-import json
 import os
 from pathlib import Path
 import threading
-import urllib.error
-import urllib.request
 import webbrowser
+
+from .base import InstanceGuard, probe_existing_instance
 
 if os.name != "nt":
     raise ImportError("tray_win is only supported on Windows")
@@ -204,33 +204,13 @@ CMD_SETTINGS_DIR = 1003
 CMD_EXIT = 1004
 
 
-def _probe_existing_instance(instance_file: Path) -> str | None:
-    """Return the running dashboard URL if an existing instance responds to /health."""
-    try:
-        info = json.loads(instance_file.read_text(encoding="utf-8"))
-        url = str(info.get("url") or "").strip()
-    except (OSError, ValueError):
-        return None
-    if not url.startswith(("http://", "https://")):
-        return None
-    try:
-        with urllib.request.urlopen(f"{url}/health", timeout=0.8) as resp:
-            if resp.status == 200:
-                return url
-    except (OSError, urllib.error.URLError, ValueError):
-        return None
-    return None
-
-
-class SingleInstanceGuard:
-    """Ensure only one collector instance runs per user session."""
+class SingleInstanceGuard(InstanceGuard):
+    """Named mutex per user session; Windows frees it when the process ends."""
 
     def __init__(self, instance_file: Path, mutex_name: str = "Local\\MadarDashboardSingleton"):
-        self.instance_file = instance_file
+        super().__init__(instance_file)
         self.mutex_name = mutex_name
         self._handle: wintypes.HANDLE | None = None
-        self.already_running = False
-        self.existing_url: str | None = None
 
     def acquire(self) -> bool:
         ctypes.set_last_error(0)
@@ -238,36 +218,13 @@ class SingleInstanceGuard:
         err = ctypes.get_last_error()
         if handle and err == ERROR_ALREADY_EXISTS:
             self.already_running = True
-            self.existing_url = _probe_existing_instance(self.instance_file)
+            self.existing_url = probe_existing_instance(self.instance_file)
             kernel32.CloseHandle(handle)
             return False
         self._handle = handle
         return True
 
-    def write_instance_info(self, url: str) -> None:
-        try:
-            self.instance_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.instance_file.with_name(self.instance_file.name + ".tmp")
-            tmp.write_text(json.dumps({"pid": os.getpid(), "url": url}) + "\n", encoding="utf-8")
-            os.replace(tmp, self.instance_file)
-        except OSError:
-            pass
-
-    def focus_existing(self) -> bool:
-        url = self.existing_url or _probe_existing_instance(self.instance_file)
-        if url:
-            webbrowser.open(url)
-            return True
-        return False
-
-    def release(self) -> None:
-        try:
-            if self.instance_file.exists():
-                info = json.loads(self.instance_file.read_text(encoding="utf-8"))
-                if info.get("pid") == os.getpid():
-                    self.instance_file.unlink(missing_ok=True)
-        except (OSError, ValueError):
-            pass
+    def _release_lock(self) -> None:
         if self._handle:
             kernel32.CloseHandle(self._handle)
             self._handle = None

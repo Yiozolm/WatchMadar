@@ -1,0 +1,39 @@
+{
+ "cluster": {
+  "active_jobs": 0,
+  "connected": false,
+  "data_error": "SSH command failed (255): fail-auth: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).",
+  "data_source": "disconnected",
+  "gpu_allocated": 0,
+  "gpu_idle": 0,
+  "gpu_maintenance": 0,
+  "gpu_online": 0,
+  "gpu_restricted": 0,
+  "gpu_stranded": 0,
+  "gpu_total": 0,
+  "gpu_utilization": 0,
+  "name": "Madar HPC",
+  "queued_jobs": 0,
+  "refresh_seconds": 10,
+  "status": "disconnected",
+  "storage_total_tb": 0.0,
+  "storage_used_tb": 0.0,
+  "uptime": "—"
+ },
+ "gpus": [],
+ "jobs": [],
+ "nodes": [],
+ "priority": {
+  "accounts": [],
+  "config": {},
+  "queue_groups": [],
+  "summary": {},
+  "user_accounts": []
+ },
+ "storage": {
+  "paths": [],
+  "quota_tb": 0.0,
+  "used_tb": 0.0,
+  "users": []
+ }
+}

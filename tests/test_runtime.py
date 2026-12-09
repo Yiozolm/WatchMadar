@@ -1,0 +1,142 @@
+"""Settings, per-platform paths, the single-instance guard and the sidecar protocol."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "core"))
+
+from watchmadar import paths, platforms, settings  # noqa: E402
+from watchmadar.platforms.base import PosixInstanceGuard  # noqa: E402
+from watchmadar.platforms.linux import LinuxPlatform  # noqa: E402
+from watchmadar.platforms.macos import MacPlatform  # noqa: E402
+from watchmadar.platforms.windows import WindowsPlatform  # noqa: E402
+
+FAKE_SSH = ROOT / "tests" / "fake_cluster" / "ssh"
+
+
+class SettingsValidationTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = settings.Settings(**vars(settings.CURRENT))
+
+    def tearDown(self):
+        for key, value in vars(self.saved).items():
+            setattr(settings.CURRENT, key, value)
+
+    def test_invalid_values_are_ignored_or_clamped(self):
+        settings.apply_settings({"ssh_host": "login.example.org", "ssh_port": "2222", "ssh_timeout": 5, "refresh_ms": 30000})
+        settings.apply_settings({"ssh_host": "-oProxyCommand=x", "ssh_user": "a b", "ssh_port": "99999", "ssh_timeout": 999, "refresh_ms": 1234})
+        current = settings.get_settings()
+        self.assertEqual(current["ssh_host"], "login.example.org")
+        self.assertEqual(current["ssh_port"], "2222")
+        self.assertEqual(current["ssh_timeout"], 60.0)
+        self.assertEqual(current["refresh_ms"], 30000)
+
+    def test_save_and_load_round_trip(self):
+        path = Path(tempfile.mkdtemp()) / "settings.local.json"
+        with mock.patch.object(settings, "_settings_file", path):
+            settings.apply_settings({"ssh_user": "alice", "refresh_ms": 120000})
+            self.assertEqual(settings.save_settings(), "")
+            self.assertEqual(json.loads(path.read_text())["ssh_user"], "alice")
+            settings.CURRENT.ssh_user = ""
+            settings.load_saved_settings()
+            self.assertEqual(settings.CURRENT.ssh_user, "alice")
+
+
+class PlatformPathsTest(unittest.TestCase):
+    def test_data_dirs(self):
+        home = Path.home()
+        self.assertEqual(MacPlatform().data_dir(), home / "Library" / "Application Support" / "MadarDashboard")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/xdg"}):
+            self.assertEqual(LinuxPlatform().data_dir(), Path("/xdg") / "madar-dashboard")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": "C:/Users/x/AppData/Local"}):
+            self.assertEqual(WindowsPlatform().data_dir(), Path("C:/Users/x/AppData/Local") / "MadarDashboard")
+
+    def _resolve(self, platform, frozen: bool, app_dir: Path, data_dir: Path) -> Path:
+        env = {k: v for k, v in os.environ.items() if k != "MADAR_SETTINGS_FILE"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(platforms, "current", return_value=platform), \
+                mock.patch.object(paths, "IS_FROZEN", frozen), \
+                mock.patch.object(paths, "APP_DIR", app_dir), \
+                mock.patch.object(paths, "DATA_DIR", data_dir):
+            return paths.resolve_settings_file()
+
+    def test_settings_location_per_platform(self):
+        app_dir = Path(tempfile.mkdtemp())  # writable, like an unzipped folder or a checkout
+        data_dir = Path(tempfile.mkdtemp()) / "data"
+        # From source: next to the code on every platform (documented, git-ignored).
+        self.assertEqual(self._resolve(MacPlatform(), False, app_dir, data_dir), app_dir / "settings.local.json")
+        # Frozen Windows build: portable, next to the .exe.
+        self.assertEqual(self._resolve(WindowsPlatform(), True, app_dir, data_dir), app_dir / "settings.local.json")
+        # Frozen on macOS / Linux: never inside the app bundle.
+        self.assertEqual(self._resolve(MacPlatform(), True, app_dir, data_dir), data_dir / "settings.local.json")
+        self.assertEqual(self._resolve(LinuxPlatform(), True, app_dir, data_dir), data_dir / "settings.local.json")
+        self.assertTrue(data_dir.is_dir())
+
+    def test_explicit_settings_file_wins(self):
+        with mock.patch.dict(os.environ, {"MADAR_SETTINGS_FILE": "/somewhere/s.json"}):
+            self.assertEqual(paths.resolve_settings_file(), Path("/somewhere/s.json"))
+
+
+@unittest.skipIf(os.name == "nt", "POSIX lock")
+class PosixGuardTest(unittest.TestCase):
+    def test_second_guard_is_refused_until_release(self):
+        folder = Path(tempfile.mkdtemp())
+        first = PosixInstanceGuard(folder / "instance.json")
+        self.assertTrue(first.acquire())
+        first.write_instance_info("http://127.0.0.1:1")
+        second = PosixInstanceGuard(folder / "instance.json")
+        self.assertFalse(second.acquire())
+        self.assertTrue(second.already_running)
+        first.release()
+        self.assertFalse((folder / "instance.json").exists())
+        third = PosixInstanceGuard(folder / "instance.json")
+        self.assertTrue(third.acquire())
+        third.release()
+
+
+@unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")
+class SidecarProtocolTest(unittest.TestCase):
+    """What the desktop app relies on: a READY line, and exit when stdin closes."""
+
+    def test_ready_line_and_exit_on_stdin_eof(self):
+        env = dict(os.environ, MADAR_SSH_BIN=str(FAKE_SSH), MADAR_SSH_CONFIG="",
+                   MADAR_SETTINGS_FILE=str(Path(tempfile.mkdtemp()) / "s.json"))
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "server.py"), "--sidecar", "--port", "18950"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+        )
+        try:
+            ready = None
+            deadline = time.monotonic() + 20
+            while ready is None and time.monotonic() < deadline:
+                line = proc.stdout.readline().decode("utf-8")
+                if not line:
+                    break
+                if line.startswith("WATCHMADAR_READY "):
+                    ready = json.loads(line.split(" ", 1)[1])
+            self.assertIsNotNone(ready, "no READY line")
+            self.assertEqual(set(ready), {"url", "port", "pid", "version", "settings_file", "data_dir"})
+            with urllib.request.urlopen(ready["url"] + "/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

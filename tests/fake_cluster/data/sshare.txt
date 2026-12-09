@@ -1,0 +1,29 @@
+Account|User|RawShares|NormShares|RawUsage|NormUsage|EffectvUsage|FairShare|GrpTRESMins|TRESRunMins
+root|||0.000000|987654321||1.000000|0.500000||cpu=152340,mem=2340000000,energy=0,node=4000,billing=152340,fs/disk=0,vmem=0,pages=0,gres/gpu=45678
+ root|root|1|0.004000|0|0.000000|0.000000|1.000000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+ ku||1|0.250000|900000000|0.911000|0.911000|0.080000||cpu=120000,mem=1900000000,energy=0,node=3500,billing=120000,fs/disk=0,vmem=0,pages=0,gres/gpu=45000
+  hpcadmin||parent|0.250000|0|0.000000|0.000000|0.062500||cpu=960,mem=0,energy=0,node=1,billing=960,fs/disk=0,vmem=0,pages=0,gres/gpu=120
+   hpcadmin|hpcops|parent|0.250000|0|0.000000|0.000000|0.062500||cpu=960,mem=0,energy=0,node=1,billing=960,fs/disk=0,vmem=0,pages=0,gres/gpu=120
+  ku--default-g||parent|0.250000|500000|0.000506|0.000506|0.062300||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+   ku--default-g|100012345|parent|0.250000|500000|0.000506|0.000506|0.062300||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kubio0007||parent|0.250000|160000000|0.162000|0.162000|0.044000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+   kubio0007|100078901|parent|0.250000|160000000|0.162000|0.162000|0.044000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kuex0095||parent|0.250000|120000000|0.121500|0.121500|0.060000||cpu=4000,mem=64000000,energy=0,node=3,billing=4000,fs/disk=0,vmem=0,pages=0,gres/gpu=2100
+   kuex0095|100012345|parent|0.250000|80000000|0.081000|0.121500|0.060000||cpu=2500,mem=40000000,energy=0,node=1,billing=2500,fs/disk=0,vmem=0,pages=0,gres/gpu=1400
+   kuex0095|100012346|parent|0.250000|30000000|0.030375|0.121500|0.060000||cpu=1000,mem=16000000,energy=0,node=1,billing=1000,fs/disk=0,vmem=0,pages=0,gres/gpu=500
+   kuex0095|100012347|parent|0.250000|10000000|0.010125|0.121500|0.060000||cpu=500,mem=8000000,energy=0,node=1,billing=500,fs/disk=0,vmem=0,pages=0,gres/gpu=200
+   kuex0095|100012348|parent|0.250000|0|0.000000|0.121500|0.060000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kuex0101||parent|0.250000|130000000|0.131600|0.131600|0.054000||cpu=1800,mem=30000000,energy=0,node=1,billing=1800,fs/disk=0,vmem=0,pages=0,gres/gpu=1300
+   kuex0101|100023456|parent|0.250000|130000000|0.131600|0.131600|0.054000||cpu=1800,mem=30000000,energy=0,node=1,billing=1800,fs/disk=0,vmem=0,pages=0,gres/gpu=1300
+  kuex0120||parent|0.250000|200000000|0.202500|0.202500|0.040000||cpu=6000,mem=90000000,energy=0,node=1,billing=6000,fs/disk=0,vmem=0,pages=0,gres/gpu=3100
+   kuex0120|100045678|parent|0.250000|200000000|0.202500|0.202500|0.040000||cpu=6000,mem=90000000,energy=0,node=1,billing=6000,fs/disk=0,vmem=0,pages=0,gres/gpu=3100
+  kuex0133||parent|0.250000|20000000|0.020200|0.020200|0.062000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+   kuex0133|100067890|parent|0.250000|20000000|0.020200|0.020200|0.062000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kuex0144||parent|0.250000|300000000|0.303700|0.303700|0.028000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+   kuex0144|100089012|parent|0.250000|300000000|0.303700|0.303700|0.028000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kuex0200||parent|0.250000|0|0.000000|0.000000|0.062500||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kuex0300||parent|0.250000|90000000|0.091100|0.091100|0.050000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  kurs0042||parent|0.250000|250000000|0.253100|0.253100|0.036000||cpu=9000,mem=160000000,energy=0,node=1,billing=9000,fs/disk=0,vmem=0,pages=0,gres/gpu=11000
+   kurs0042|100034567|parent|0.250000|250000000|0.253100|0.253100|0.036000||cpu=9000,mem=160000000,energy=0,node=1,billing=9000,fs/disk=0,vmem=0,pages=0,gres/gpu=11000
+ gl||1|0.250000|50000000|0.050600|0.050600|0.200000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0
+  gl--default-g||parent|0.250000|50000000|0.050600|0.050600|0.200000||cpu=0,mem=0,energy=0,node=0,billing=0,fs/disk=0,vmem=0,pages=0,gres/gpu=0

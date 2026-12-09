@@ -1,0 +1,561 @@
+"""Collect cluster metrics over SSH and cache them for the HTTP layer.
+
+One SSH round trip per refresh (see :mod:`watchmadar.remote`), parsed by
+:mod:`watchmadar.slurm` and :mod:`watchmadar.storage`. On top of that:
+
+* single flight: concurrent requests share one probe instead of piling up;
+* stale-while-revalidate: a slightly old payload is served at once while a
+  background probe refreshes it;
+* a slow ``du`` scan of $HOME runs in the background at most every 30 min;
+* partition / priority-config / QoS metadata is re-read every 10 minutes.
+
+A failed probe returns a "disconnected" payload with the reason; there is
+never any demo data.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+
+from . import remote, settings
+from .slurm import (
+    build_priority_payload,
+    build_qos_payload,
+    parse_assoc_limits,
+    parse_jobs,
+    parse_nodes,
+    parse_partitions,
+    parse_priority_config,
+    parse_sprio,
+    parse_sshare,
+    to_int,
+)
+from .ssh import clean_login_name, run_remote
+from .storage import (
+    PROJECT_FS_MOUNT,
+    USER_HOME_QUOTA_GB,
+    USER_HOME_QUOTA_TB,
+    build_project_storage,
+    build_user_paths,
+    parse_df_line,
+)
+
+_CACHE_LOCK = threading.Lock()
+_PROBE_COND = threading.Condition()
+_PROBE_IN_FLIGHT = False
+_CACHE: dict = {"at": 0.0, "du_at": 0.0, "payload": None, "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b""}
+_STATIC_SLURM_TTL = 600.0  # 10 minutes for partition/config/QoS metadata
+_STATIC_SLURM_CACHE: dict = {"at": 0.0, "partitions": "", "prio_cfg": "", "qos": []}
+_CACHE_TTL_CONNECTED = 50.0
+_CACHE_TTL_DISCONNECTED = 8.0
+_CACHE_STALE_TTL = 180.0
+# Bumped when the connection settings change, so a probe that started
+# before the change cannot store its (other account's) result.
+_CACHE_GEN = 0
+
+
+def disconnected_payload(error: str = "") -> dict:
+    return {
+        "cluster": {
+            "name": "Madar HPC",
+            "status": "disconnected",
+            "connected": False,
+            "data_source": "disconnected",
+            "data_error": error,
+            "uptime": "—",
+            "last_updated": None,
+            "refresh_seconds": 10,
+            "gpu_total": 0,
+            "gpu_online": 0,
+            "gpu_allocated": 0,
+            "gpu_maintenance": 0,
+            "gpu_restricted": 0,
+            "gpu_idle": 0,
+            "gpu_stranded": 0,
+            "gpu_utilization": 0,
+            "active_jobs": 0,
+            "queued_jobs": 0,
+            "storage_used_tb": 0.0,
+            "storage_total_tb": 0.0,
+        },
+        "nodes": [],
+        "gpus": [],
+        "jobs": [],
+        "storage": {
+            "quota_tb": 0.0,
+            "used_tb": 0.0,
+            "paths": [],
+            "users": [],
+        },
+        "priority": {
+            "config": {},
+            "summary": {},
+            "user_accounts": [],
+            "accounts": [],
+            "queue_groups": [],
+        },
+    }
+
+
+_DU_LOCK = threading.Lock()
+_INIT_FS_CACHE: dict = {"initialized": False, "user": "", "home_path": "~", "df_home": None, "project": None}
+_DU_CACHE: dict = {"at": 0.0, "home_kb": 0, "subdirs": [], "scanning": False}
+_DU_REFRESH_SECONDS = 1800  # 30 minutes
+JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
+
+
+def _parse_and_store_du(raw: str, fallback_home: str = "~") -> None:
+    home_path = fallback_home
+    du_lines: list[str] = []
+    in_dirs = False
+
+    for line in raw.splitlines():
+        if line.strip() == "HOME_DIRS|":
+            in_dirs = True
+            continue
+        if in_dirs:
+            if line.strip():
+                du_lines.append(line.strip())
+            continue
+        key, _, value = line.partition("|")
+        if key == "HOME_PATH":
+            home_path = value.strip() or home_path
+
+    raw_subdirs: list[tuple[str, int]] = []
+    norm_home = home_path.rstrip("/")
+    for dline in du_lines:
+        parts = dline.split(None, 1)
+        if len(parts) < 2:
+            continue
+        kb = to_int(parts[0])
+        dpath = parts[1].strip().rstrip("/")
+        if dpath.startswith(norm_home + "/"):
+            rel_name = dpath[len(norm_home) + 1 :]
+            if rel_name and "/" not in rel_name:
+                raw_subdirs.append((rel_name, kb))
+
+    raw_subdirs.sort(key=lambda item: item[1], reverse=True)
+    home_kb = sum(kb for _, kb in raw_subdirs)
+
+    subdirs = []
+    for name, kb in raw_subdirs[:10]:
+        used_bytes = kb * 1024
+        share = round(kb / home_kb * 100, 1) if home_kb > 0 else 0.0
+        subdirs.append({
+            "name": name,
+            "used_gb": round(used_bytes / 1e9, 6),
+            "used_mb": round(used_bytes / 1e6, 2),
+            "share_pct": min(share, 100.0),
+        })
+
+    with _DU_LOCK:
+        _DU_CACHE.update({
+            "at": time.monotonic(),
+            "home_kb": home_kb if (home_kb > 0 or not _DU_CACHE["home_kb"]) else _DU_CACHE["home_kb"],
+            "subdirs": subdirs if (subdirs or not _DU_CACHE["subdirs"]) else _DU_CACHE["subdirs"],
+            "scanning": False,
+        })
+
+
+def _build_storage_with_du(storage: dict) -> dict:
+    with _DU_LOCK:
+        home_kb = _DU_CACHE["home_kb"]
+        subdirs = list(_DU_CACHE["subdirs"])
+        scanning = _DU_CACHE["scanning"]
+    home_used_bytes = home_kb * 1024
+    home_used_gb = round(home_used_bytes / 1e9, 6)
+    home_used_tb = round(home_used_bytes / 1e12, 6)
+    updated = dict(storage)
+    updated["scanning"] = scanning
+    updated["home_used_gb"] = home_used_gb
+    updated["home_used_tb"] = home_used_tb
+    updated["home_quota_gb"] = USER_HOME_QUOTA_GB
+    updated["home_avail_gb"] = max(round(USER_HOME_QUOTA_GB - home_used_gb, 6), 0.0)
+    updated["used_tb"] = home_used_tb
+    updated["quota_tb"] = USER_HOME_QUOTA_TB
+    updated["subdirs"] = subdirs
+    updated["paths"] = build_user_paths(home_used_gb, subdirs, USER_HOME_QUOTA_GB)
+    return updated
+
+
+def _sync_du_into_payload(payload: dict) -> dict:
+    """Return a copy of ``payload`` synced with the latest ``_DU_CACHE``."""
+    if not payload or not payload.get("cluster", {}).get("connected"):
+        return payload
+    storage = payload.get("storage")
+    if not storage:
+        return payload
+    new_storage = _build_storage_with_du(storage)
+    new_cluster = dict(payload["cluster"])
+    new_cluster["storage_used_tb"] = new_storage["used_tb"]
+    new_cluster["storage_total_tb"] = new_storage["quota_tb"]
+    return {**payload, "cluster": new_cluster, "storage": new_storage}
+
+
+def _trigger_du_scan(home_path: str = "~", force: bool = False) -> None:
+    with _DU_LOCK:
+        if _DU_CACHE["scanning"]:
+            return
+        age = time.monotonic() - _DU_CACHE["at"]
+        if not force and _DU_CACHE["at"] > 0 and age < _DU_REFRESH_SECONDS:
+            return
+        _DU_CACHE["scanning"] = True
+
+    def _worker():
+        time.sleep(1.0)
+        try:
+            raw = run_remote(remote.DU_COMMAND, timeout=45)
+            _parse_and_store_du(raw, fallback_home=home_path)
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            if partial.strip():
+                _parse_and_store_du(partial, fallback_home=home_path)
+            else:
+                with _DU_LOCK:
+                    _DU_CACHE["scanning"] = False
+        except Exception as exc:
+            print(f"[madar-dashboard] background du scan failed: {exc}")
+            with _DU_LOCK:
+                _DU_CACHE["scanning"] = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _collect_storage(raw: str | None = None, force_du: bool = False) -> dict:
+    if raw:
+        user = _INIT_FS_CACHE["user"]
+        home_path = _INIT_FS_CACHE["home_path"]
+        df_home = _INIT_FS_CACHE["df_home"]
+        df_project = None
+        project_dirs: list[str] = []
+        for line in raw.splitlines():
+            key, _, value = line.partition("|")
+            if key == "USER":
+                user = clean_login_name(value) or user
+            elif key == "HOME_PATH":
+                home_path = value.strip() or home_path
+            elif key == "DF_HOME":
+                df_home = parse_df_line(value, home_path)
+            elif key == "DF_PROJECT":
+                df_project = parse_df_line(value, PROJECT_FS_MOUNT)
+            elif key == "PROJECT_DIR" and value.strip():
+                project_dirs.append(value.strip())
+        # Last resort: the login name we connected with, when one is configured.
+        user = user or clean_login_name(settings.CURRENT.ssh_user)
+        if df_home:
+            _INIT_FS_CACHE.update({
+                "initialized": True,
+                "user": user,
+                "home_path": home_path,
+                "df_home": df_home,
+                "project": build_project_storage(df_project, project_dirs),
+            })
+
+    if not _INIT_FS_CACHE["initialized"] or not _INIT_FS_CACHE["df_home"]:
+        raise RuntimeError("filesystem statistics for $HOME were empty")
+
+    user = _INIT_FS_CACHE["user"]
+    home_path = _INIT_FS_CACHE["home_path"]
+    df_home = _INIT_FS_CACHE["df_home"]
+
+    _trigger_du_scan(home_path=home_path, force=force_du)
+
+    with _DU_LOCK:
+        home_kb = _DU_CACHE["home_kb"]
+        subdirs = list(_DU_CACHE["subdirs"])
+        scanning = _DU_CACHE["scanning"]
+
+    home_used_bytes = home_kb * 1024
+    home_used_gb = round(home_used_bytes / 1e9, 6)
+    home_used_tb = round(home_used_bytes / 1e12, 6)
+    paths = build_user_paths(home_used_gb, subdirs, USER_HOME_QUOTA_GB)
+
+    return {
+        "user": user,
+        "home_path": home_path,
+        "mount": df_home["mount"],
+        "scanning": scanning,
+        "home_used_gb": home_used_gb,
+        "home_used_tb": home_used_tb,
+        "home_quota_gb": USER_HOME_QUOTA_GB,
+        "home_avail_gb": max(round(USER_HOME_QUOTA_GB - home_used_gb, 6), 0.0),
+        "fs_used_gb": df_home["used_gb"],
+        "fs_total_gb": df_home["total_gb"],
+        "fs_avail_gb": df_home["avail_gb"],
+        "fs_used_tb": df_home["used_tb"],
+        "fs_total_tb": df_home["quota_tb"],
+        "fs_avail_tb": df_home["avail_tb"],
+        "quota_tb": USER_HOME_QUOTA_TB,
+        "used_tb": home_used_tb,
+        "paths": paths,
+        "subdirs": subdirs,
+        "project": _INIT_FS_CACHE["project"],
+        "users": [{"user": user, "used_tb": home_used_tb, "used_gb": home_used_gb, "quota_tb": USER_HOME_QUOTA_TB, "files": 0}],
+    }
+
+
+def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> dict:
+    # Re-probe while the login name is still unknown, so a transient failure heals.
+    with _CACHE_LOCK:
+        need_init_fs = not _INIT_FS_CACHE["initialized"] or not _INIT_FS_CACHE["user"]
+        static_age = time.monotonic() - _STATIC_SLURM_CACHE["at"]
+        need_static = force_static or _STATIC_SLURM_CACHE["at"] == 0.0 or static_age >= _STATIC_SLURM_TTL
+        cached_partitions = _STATIC_SLURM_CACHE["partitions"]
+        cached_prio_cfg = _STATIC_SLURM_CACHE["prio_cfg"]
+        cached_qos = list(_STATIC_SLURM_CACHE["qos"])
+
+    probe_command = remote.build_probe_command(need_static=need_static, need_init_fs=need_init_fs)
+
+    raw = run_remote(probe_command, timeout=max(settings.CURRENT.ssh_timeout, 20))
+    sections = remote.split_sections(raw)
+
+    if need_static:
+        partitions_raw = "\n".join(sections["partitions"])
+        prio_cfg_raw = "\n".join(sections["prio_cfg"])
+        qos_lines = sections["qos"]
+    else:
+        partitions_raw = cached_partitions
+        prio_cfg_raw = cached_prio_cfg
+        qos_lines = cached_qos
+
+    nodes_raw = "\n".join(sections["nodes"])
+    queue_raw = "\n".join(sections["queue"])
+    sprio_raw = "\n".join(sections["sprio"])
+    sshare_raw = "\n".join(sections["sshare"])
+    storage_raw = "\n".join(sections["storage"]) if need_init_fs else None
+
+    partitions_map = parse_partitions(partitions_raw)
+    prio_config = parse_priority_config(prio_cfg_raw)
+    weights = prio_config["weights"]
+    sprio_map = parse_sprio(sprio_raw)
+    accounts_share, user_rows = parse_sshare(
+        sshare_raw,
+        weight_fairshare=weights["fairshare"],
+        weight_partition=weights["partition"],
+    )
+    all_jobs = parse_jobs(queue_raw, sprio_map=sprio_map, accounts_share=accounts_share, weights=weights)
+    all_jobs.sort(key=lambda j: (0 if j["status"] == "RUNNING" else 1, -j.get("priority", 0), j["id"]))
+    active_jobs = sum(1 for job in all_jobs if job["status"] == "RUNNING")
+    queued_jobs = sum(1 for job in all_jobs if job["status"] in {"PENDING", "CONFIGURING"})
+    nodes, gpus = parse_nodes(nodes_raw, all_jobs, partitions_map)
+    if not nodes:
+        raise RuntimeError("no GPU nodes were returned by Slurm")
+    if need_static:
+        with _CACHE_LOCK:
+            _STATIC_SLURM_CACHE.update({
+                "at": time.monotonic(),
+                "partitions": partitions_raw,
+                "prio_cfg": prio_cfg_raw,
+                "qos": list(qos_lines),
+            })
+    storage = _collect_storage(storage_raw, force_du=force_du)
+    priority_payload = build_priority_payload(
+        config=prio_config,
+        all_jobs=all_jobs,
+        accounts_share=accounts_share,
+        user_rows=user_rows,
+        ssh_user=storage.get("user", ""),
+        partitions_map=partitions_map,
+        assoc_limits=parse_assoc_limits("\n".join(sections["assoc"])),
+    )
+    priority_payload["qos"] = build_qos_payload(qos_lines, sections["my_qos"], sections["my_jobs"])
+    # Cap the payload, but never drop the user's own or their group's jobs:
+    # low-priority pending jobs sort past the cap on a busy queue.
+    jobs = all_jobs[:JOB_LIST_LIMIT] + [
+        job for job in all_jobs[JOB_LIST_LIMIT:] if job.get("is_mine") or job.get("is_group")
+    ]
+    total_gpus = sum(node["total"] for node in nodes)
+    allocated_gpus = sum(min(node["allocated"], node["total"]) for node in nodes)
+    maintenance_gpus = sum(1 for gpu in gpus if gpu["status"] == "maintenance" and gpu.get("substatus") != "restricted")
+    restricted_gpus = sum(1 for gpu in gpus if gpu["status"] == "maintenance" and gpu.get("substatus") == "restricted")
+    unavailable_gpus = maintenance_gpus + restricted_gpus
+    idle_gpus = sum(1 for gpu in gpus if gpu["status"] == "idle")
+    stranded_gpus = min(sum(node.get("stranded_gpus", 0) for node in nodes), idle_gpus)
+    online_gpus = max(total_gpus - unavailable_gpus, 0)
+    maintenance_nodes = [
+        {"name": node["name"], "state": node["state"], "mode": node["mode"], "reason": node["reason"]}
+        for node in nodes
+        if node["mode"] in {"down", "drain", "reserved", "restricted"}
+    ]
+    return {
+        "cluster": {
+            "name": "Madar HPC",
+            "status": "healthy",
+            "connected": True,
+            "data_source": "ssh",
+            "metric_mode": "slurm_allocation",
+            "metric_note": "GPU 占用来自 Slurm 分配；登录节点不允许直接读取计算节点 NVML。",
+            "uptime": "—",
+            "last_updated": datetime.now(timezone.utc).isoformat(),
+            "refresh_seconds": 60,
+            "gpu_total": total_gpus,
+            "gpu_online": online_gpus,
+            "gpu_allocated": allocated_gpus,
+            "gpu_maintenance": maintenance_gpus,
+            "gpu_restricted": restricted_gpus,
+            "gpu_idle": idle_gpus,
+            "gpu_stranded": stranded_gpus,
+            "maintenance_nodes": maintenance_nodes,
+            "gpu_utilization": round(allocated_gpus / online_gpus * 100) if online_gpus else 0,
+            "active_jobs": active_jobs,
+            "queued_jobs": queued_jobs,
+            "storage_used_tb": storage["used_tb"],
+            "storage_total_tb": storage["quota_tb"],
+        },
+        "nodes": nodes,
+        "gpus": gpus,
+        "jobs": jobs,
+        "storage": storage,
+        "priority": priority_payload,
+    }
+
+
+def update_settings(data: dict) -> dict:
+    global _CACHE_GEN
+    with _CACHE_LOCK:
+        before = settings.connection_key()
+        settings.apply_settings(data)
+        connection_changed = settings.connection_key() != before
+        if connection_changed:
+            _CACHE_GEN += 1
+            _CACHE.update({
+                "at": 0.0, "du_at": 0.0, "payload": None,
+                "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b"",
+            })
+            _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": []})
+            _INIT_FS_CACHE.update({"initialized": False, "user": "", "home_path": "~", "df_home": None, "project": None})
+        save_error = settings.save_settings()
+    if connection_changed:
+        with _DU_LOCK:
+            _DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "scanning": False})
+    return {**settings.get_settings(), "saved": not save_error, "save_error": save_error}
+
+
+def _encode_payload(payload: dict) -> tuple[bytes, bytes]:
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return raw, gzip.compress(raw, compresslevel=5)
+
+
+def _current_du_at() -> float:
+    with _DU_LOCK:
+        return float(_DU_CACHE["at"])
+
+
+def _store_cache_locked(payload: dict, du_at: float, gen: int) -> None:
+    if gen != _CACHE_GEN:
+        return
+    json_bytes, gzip_bytes = _encode_payload(payload)
+    _CACHE.update({
+        "at": time.monotonic(),
+        "du_at": du_at,
+        "payload": payload,
+        "json_bytes": json_bytes,
+        "gzip_bytes": gzip_bytes,
+        "swr_json": b"",
+        "swr_gzip": b"",
+    })
+
+
+def _sync_cache_du_locked() -> None:
+    payload = _CACHE["payload"]
+    if payload is None or not payload.get("cluster", {}).get("connected"):
+        return
+    du_at = _current_du_at()
+    if du_at == _CACHE["du_at"]:
+        return
+    updated = _sync_du_into_payload(payload)
+    json_bytes, gzip_bytes = _encode_payload(updated)
+    _CACHE.update({
+        "du_at": du_at,
+        "payload": updated,
+        "json_bytes": json_bytes,
+        "gzip_bytes": gzip_bytes,
+        "swr_json": b"",
+        "swr_gzip": b"",
+    })
+
+
+def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) -> dict:
+    """Execute one SSH probe at a time without holding ``_CACHE_LOCK`` across I/O."""
+    global _PROBE_IN_FLIGHT
+    with _PROBE_COND:
+        if _PROBE_IN_FLIGHT:
+            while _PROBE_IN_FLIGHT:
+                _PROBE_COND.wait()
+            with _CACHE_LOCK:
+                if _CACHE["payload"] is not None:
+                    _sync_cache_du_locked()
+                    return _CACHE["payload"]
+        _PROBE_IN_FLIGHT = True
+
+    try:
+        with _CACHE_LOCK:
+            gen = _CACHE_GEN
+        try:
+            payload = _collect_ssh_metrics(force_du=force_du, force_static=force_static)
+        except (OSError, json.JSONDecodeError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            payload = disconnected_payload(str(exc))
+            print(f"[madar-dashboard] SSH probe failed: {exc}")
+        du_at = _current_du_at()
+        with _CACHE_LOCK:
+            _store_cache_locked(payload, du_at=du_at, gen=gen)
+            return _CACHE["payload"] or payload
+    finally:
+        with _PROBE_COND:
+            _PROBE_IN_FLIGHT = False
+            _PROBE_COND.notify_all()
+
+
+def trigger_background_refresh(force_du: bool = False, force_static: bool = False) -> None:
+    with _PROBE_COND:
+        if _PROBE_IN_FLIGHT:
+            return
+    threading.Thread(
+        target=_run_probe_singleflight,
+        kwargs={"force_du": force_du, "force_static": force_static},
+        daemon=True,
+    ).start()
+
+
+def load_metrics_response(force: bool = False, accept_gzip: bool = False) -> tuple[dict, bytes, bool]:
+    """Return ``(payload_dict, serialized_bytes, is_gzipped)`` using SWR & singleflight."""
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _CACHE["payload"]
+        if not force and cached is not None:
+            connected = bool(cached.get("cluster", {}).get("connected"))
+            ttl = _CACHE_TTL_CONNECTED if connected else _CACHE_TTL_DISCONNECTED
+            age = now - _CACHE["at"]
+            if age < ttl:
+                _sync_cache_du_locked()
+                data = _CACHE["gzip_bytes"] if accept_gzip else _CACHE["json_bytes"]
+                return _CACHE["payload"], data, accept_gzip
+            if connected and age < _CACHE_STALE_TTL:
+                _sync_cache_du_locked()
+                if not _CACHE["swr_json"]:
+                    swr_payload = {**_CACHE["payload"], "cluster": {**_CACHE["payload"]["cluster"], "refreshing": True}}
+                    swr_json, swr_gzip = _encode_payload(swr_payload)
+                    _CACHE["swr_json"] = swr_json
+                    _CACHE["swr_gzip"] = swr_gzip
+                trigger_background_refresh(force_du=False, force_static=False)
+                data = _CACHE["swr_gzip"] if accept_gzip else _CACHE["swr_json"]
+                return _CACHE["payload"], data, accept_gzip
+
+    payload = _run_probe_singleflight(force_du=force, force_static=force)
+    with _CACHE_LOCK:
+        if _CACHE["payload"] is payload and _CACHE["json_bytes"]:
+            data = _CACHE["gzip_bytes"] if accept_gzip else _CACHE["json_bytes"]
+            return payload, data, accept_gzip
+    raw, gz = _encode_payload(payload)
+    return payload, (gz if accept_gzip else raw), accept_gzip
+
+
+def load_metrics(force: bool = False) -> dict:
+    """Probe Madar over SSH and return disconnected state on failure."""
+    payload, _, _ = load_metrics_response(force=force, accept_gzip=False)
+    return payload

@@ -1,0 +1,3 @@
+[
+ "{\"-o\": [\"BatchMode=yes\", \"ConnectTimeout=10\", \"ServerAliveInterval=10\", \"ServerAliveCountMax=2\", \"StrictHostKeyChecking=accept-new\"]}"
+]

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake sacctmgr: the four queries the collector makes.
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+case "$*" in
+  *"show qos"*) cat "$D/qos.txt" ;;
+  *"show assoc"*"user="*"format=QOS"*) cat "$D/my_qos.txt" ;;
+  *"show assoc"*"user="*"format=Account"*) cat "$D/my_accounts.txt" ;;
+  *"show assoc"*"format=Account,User,ParentName"*) cat "$D/assoc.txt" ;;
+  *) echo "sacctmgr (fake): unsupported arguments: $*" >&2; exit 1 ;;
+esac
