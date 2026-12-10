@@ -6,13 +6,14 @@
   各操作系统差异集中到 `core/watchmadar/platforms/`。`python server.py` 用法不变。
 - macOS / Linux：配置与日志改放各平台标准位置（macOS 为 `~/Library/Application Support/MadarDashboard`），
   新增 POSIX 文件锁单实例（`--single-instance`）、SIGTERM 平滑退出、双击启动脚本 `scripts/macos/start-madar.command`。
-- 新增 Tauri v2 桌面版 `apps/desktop`：原生窗口、菜单栏/托盘显示空闲 GPU 数、单实例、关闭窗口后台运行；
+- 发行打包全面统一至 Tauri v2 桌面版 `apps/desktop`（macOS `.dmg` / Windows NSIS `.exe` / Linux `.deb` & `.AppImage`）：
+  原生窗口、菜单栏/托盘实时显示空闲 GPU 数与个人任务、单实例、关闭窗口后台运行；
   Python 核心以 `--sidecar` 模式打包随行（`packaging/sidecar/build_sidecar.py`）。
+  移除旧版 Windows 独立 PyInstaller 托盘 `.exe` 打包脚本与手写 Win32 托盘代码，三端桌面版配置统一存放在各自系统用户数据目录（Windows 下为 `%LOCALAPPDATA%\MadarDashboard\`）。
 - 前端：修复 Safari / WebKit 在大屏（≥1750×800，UI 放大档位）下页面只占窗口部分高度的问题
   （WebKit 不对 vh 单位应用 CSS zoom，Chromium 会；现在运行时检测）。Chrome / Edge 下显示不变。
-- 构建：Windows 托盘 exe 的脚本移到 `packaging/windows/build_exe.py`，中间文件放到 `build/windows/`。
-- 测试：离线假集群 + 原版接口输出黄金文件 + 单元测试；GitHub Actions 在 Ubuntu / macOS、Python 3.9 / 3.12 上运行，
-  打 tag 时构建 macOS / Windows / Linux 安装包。
+- 测试与发布：离线假集群 + 原版接口输出黄金文件 + 单元测试 + Tauri Rust 单测；
+  GitHub Actions 在 macOS / Ubuntu / Windows 上运行测试，打 `v*` tag 时自动构建三端 Tauri 安装包并发布 GitHub Release（附 `SHA256SUMS.txt`）。
 - 本地服务绑定端口时不再做 127.0.0.1 的反向 DNS 查询（Python `HTTPServer` 默认会做）。这一步在部分 Mac 上会卡约 30 秒，
   让网页版和桌面版启动很慢；GitHub 的 macOS 机器上能稳定复现。
 - CI：Python 3.9 只在 macOS 上测（Ubuntu 新镜像已不提供 3.9）；GitHub Actions 升级到 Node 24 版本。

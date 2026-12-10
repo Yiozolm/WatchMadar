@@ -72,13 +72,13 @@ class PlatformPathsTest(unittest.TestCase):
             return paths.resolve_settings_file()
 
     def test_settings_location_per_platform(self):
-        app_dir = Path(tempfile.mkdtemp())  # writable, like an unzipped folder or a checkout
+        app_dir = Path(tempfile.mkdtemp())  # writable, like an install folder or a checkout
         data_dir = Path(tempfile.mkdtemp()) / "data"
         # From source: next to the code on every platform (documented, git-ignored).
         self.assertEqual(self._resolve(MacPlatform(), False, app_dir, data_dir), app_dir / "settings.local.json")
-        # Frozen Windows build: portable, next to the .exe.
-        self.assertEqual(self._resolve(WindowsPlatform(), True, app_dir, data_dir), app_dir / "settings.local.json")
-        # Frozen on macOS / Linux: never inside the app bundle.
+        self.assertEqual(self._resolve(WindowsPlatform(), False, app_dir, data_dir), app_dir / "settings.local.json")
+        # Frozen desktop sidecar on every platform: always in per-user data_dir, never inside the app/install dir.
+        self.assertEqual(self._resolve(WindowsPlatform(), True, app_dir, data_dir), data_dir / "settings.local.json")
         self.assertEqual(self._resolve(MacPlatform(), True, app_dir, data_dir), data_dir / "settings.local.json")
         self.assertEqual(self._resolve(LinuxPlatform(), True, app_dir, data_dir), data_dir / "settings.local.json")
         self.assertTrue(data_dir.is_dir())

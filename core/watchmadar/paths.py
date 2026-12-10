@@ -3,10 +3,8 @@
 ==================  =========================================================
 run from source     web UI in ``<repo>/web``; settings in
                     ``<repo>/settings.local.json`` (git-ignored)
-frozen, Windows     web UI inside the .exe; settings next to the .exe when
-                    that folder is writable, else in the per-user data folder
-frozen, macOS and   web UI inside the binary; settings always in the
-Linux               per-user data folder, never inside the app bundle
+desktop app         web UI inside the sidecar binary; settings always in the
+(frozen sidecar)    per-user data folder, never inside the install / app dir
 ==================  =========================================================
 
 ``MADAR_SETTINGS_FILE`` (or ``--settings-file``) overrides the settings
@@ -37,11 +35,6 @@ def web_root() -> Path:
     return Path(explicit) if explicit else BUNDLE_DIR / "web"
 
 
-def resource(name: str) -> Path:
-    """A file bundled next to the web UI (e.g. ``madar.ico`` in the Windows build)."""
-    return BUNDLE_DIR / name
-
-
 def _is_dir_writable(directory: Path) -> bool:
     try:
         probe = directory / f".madar_write_test_{os.getpid()}"
@@ -56,7 +49,7 @@ def resolve_settings_file() -> Path:
     explicit = os.environ.get("MADAR_SETTINGS_FILE")
     if explicit:
         return Path(explicit)
-    if not IS_FROZEN or platforms.current().portable_settings:
+    if not IS_FROZEN:
         local_candidate = APP_DIR / "settings.local.json"
         if local_candidate.exists() or _is_dir_writable(APP_DIR):
             return local_candidate

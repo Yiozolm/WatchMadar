@@ -3,7 +3,7 @@
 Used by tests/test_api_regression.py; also a command for refreshing the
 golden files after an intended change of the API output:
 
-    python3 tests/support/api_capture.py tests/golden -- python3 server.py --port {port} --no-browser --no-tray
+    python3 tests/support/api_capture.py tests/golden -- python3 server.py --port {port} --no-browser
 
 ``{port}`` in the command is replaced with a free port. Everything that depends
 on time (timestamps, elapsed milliseconds) is normalized, so two runs of the

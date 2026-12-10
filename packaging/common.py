@@ -1,4 +1,4 @@
-"""Settings shared by the PyInstaller builds (Windows .exe and the desktop sidecar)."""
+"""Settings shared by PyInstaller sidecar builds for the desktop app."""
 
 from __future__ import annotations
 

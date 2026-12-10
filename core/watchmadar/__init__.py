@@ -11,4 +11,4 @@ Layers (see docs/ARCHITECTURE.md):
 """
 
 APP_NAME = "Madar HPC Resource Monitor"
-APP_VERSION = "1.1.0"  # Also used by the Windows .exe version resource and checked against the desktop app
+APP_VERSION = "1.1.0"  # Shared across core, desktop app (Tauri) and release tags

@@ -24,7 +24,7 @@ from support.api_capture import capture  # noqa: E402
 class ApiRegressionTest(unittest.TestCase):
     def test_api_matches_golden_files(self):
         out = Path(tempfile.mkdtemp(prefix="madar-api-"))
-        capture(out, [sys.executable, str(ROOT / "server.py"), "--port", "{port}", "--no-browser", "--no-tray"], cwd=str(ROOT))
+        capture(out, [sys.executable, str(ROOT / "server.py"), "--port", "{port}", "--no-browser"], cwd=str(ROOT))
         golden_files = sorted((ROOT / "tests" / "golden").glob("*.json"))
         self.assertTrue(golden_files)
         for golden in golden_files:

@@ -3,11 +3,9 @@
 Modes
 -----
 default        serve on 127.0.0.1, print the URL; ``--browser`` opens it.
-frozen build   (PyInstaller) opens the browser and, on Windows, adds the
-               notification-area icon and the single-instance guard.
-``--sidecar``  run under a desktop shell (the Tauri app in apps/desktop):
-               no browser, no tray, one machine-readable READY line on
-               stdout, and exit when the parent closes our stdin.
+``--sidecar``  run under the Tauri desktop app (``apps/desktop``):
+               no browser, one machine-readable READY line on stdout,
+               and exit when the parent closes our stdin.
 """
 
 from __future__ import annotations
@@ -32,18 +30,10 @@ DEFAULT_PORT = int(os.environ.get("MADAR_DASHBOARD_PORT", "8766"))
 READY_PREFIX = "WATCHMADAR_READY "
 
 
-def _open_settings_folder() -> None:
-    folder = settings.settings_file().parent
-    folder.mkdir(parents=True, exist_ok=True)
-    platforms.current().open_folder(folder)
-
-
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="watchmadar", description=APP_NAME)
     parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Starting port to probe (default: 8766)")
-    parser.add_argument("--tray", action="store_true", help="Enable the system tray icon (Windows)")
-    parser.add_argument("--no-tray", action="store_true", help="Disable the system tray icon (Windows)")
     parser.add_argument("--browser", action="store_true", help="Open dashboard in browser on startup")
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser on startup")
     parser.add_argument(
@@ -54,7 +44,7 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sidecar",
         action="store_true",
-        help="Run as the background service of the desktop app (no browser/tray, READY line, exit on stdin EOF)",
+        help="Run as the background service of the desktop app (no browser, READY line, exit on stdin EOF)",
     )
     parser.add_argument("--settings-file", help="Settings file to use (default: see docs/ARCHITECTURE.md)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
@@ -116,13 +106,8 @@ def main(argv: list[str] | None = None) -> None:
     settings_path = settings.init(args.settings_file)
     plat = platforms.current()
 
-    use_tray = (
-        not args.sidecar
-        and plat.supports_tray
-        and ((paths.IS_FROZEN and not args.no_tray) or args.tray)
-    )
     open_browser = not args.sidecar and ((paths.IS_FROZEN and not args.no_browser) or args.browser)
-    use_guard = not args.sidecar and (use_tray or args.single_instance)
+    use_guard = not args.sidecar and args.single_instance
 
     guard = None
     if use_guard:
@@ -169,32 +154,6 @@ def main(argv: list[str] | None = None) -> None:
 
     if open_browser:
         threading.Timer(0.12, lambda: plat.open_url(url)).start()
-
-    if use_tray:
-        tray = None
-        try:
-            icon_path = paths.resource("madar.ico")
-            tray = plat.tray(
-                url=url,
-                icon_path=icon_path if icon_path.exists() else None,
-                on_refresh=lambda: trigger_background_refresh(force_du=True, force_static=True),
-                on_open_settings_dir=_open_settings_folder,
-                on_exit=server.shutdown,
-            )
-        except Exception as exc:
-            print(f"[madar-dashboard] tray mode unavailable, falling back to server loop: {exc}")
-        if tray is not None:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            try:
-                tray.run()
-            except Exception as exc:
-                print(f"[madar-dashboard] tray stopped unexpectedly: {exc}")
-            finally:
-                server.shutdown()
-                server.server_close()
-                if guard is not None:
-                    guard.release()
-            return
 
     _stop_on_sigterm(server)
     try:

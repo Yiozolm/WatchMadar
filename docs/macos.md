@@ -53,7 +53,7 @@ python3 server.py --browser
 
 ### 直接下载
 
-在 GitHub 仓库的 Actions 页面手动运行 CI（或推送 `v*` 标签），`desktop` 任务会为 Apple Silicon 构建 `.dmg`，在该次运行的 Artifacts 里下载。拖进"应用程序"后：
+前往 [GitHub Releases](https://github.com/Yiozolm/WatchMadar/releases) 下载最新的 Apple Silicon `.dmg`（也可以在 GitHub Actions 页面手动运行 `CI` 后从 Artifacts 获取）。拖进"应用程序"后：
 
 - 这个 app 没有 Apple 开发者签名，第一次打开会被拦下。到"系统设置 → 隐私与安全性"，在页面下方点"仍要打开"；或者在终端执行
   `xattr -dr com.apple.quarantine "/Applications/Madar Monitor.app"`。

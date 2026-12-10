@@ -6,10 +6,10 @@
 
 ```
 ┌────────────────────────────── 外壳（按平台选择）──────────────────────────────┐
-│  浏览器（任何平台）   │  Tauri 桌面版 apps/desktop   │  Windows 托盘 .exe（原有）│
-└───────────┬───────────────────────┬──────────────────────────┬─────────────────┘
-            │ http://127.0.0.1:8766  │ 窗口加载同一地址 + sidecar │
-┌───────────▼───────────────────────▼──────────────────────────▼─────────────────┐
+│     浏览器（源码运行，任意平台）     │  Tauri 桌面版 apps/desktop（全平台统一） │
+└──────────────────┬───────────────────┴───────────────────┬─────────────────────┘
+                   │ http://127.0.0.1:8766                 │ 窗口加载同一地址 + sidecar
+┌──────────────────▼───────────────────────────────────────▼─────────────────────┐
 │ web/           前端：index.html · app.js · styles.css（所有外壳共用）           │
 ├─────────────────────────────────────────────────────────────────────────────────┤
 │ core/watchmadar   Python 3.9+，只用标准库                                       │
@@ -40,8 +40,8 @@ WatchMadar/
 │   ├── settings.py              采集设置：环境变量默认值 + settings.local.json
 │   ├── paths.py                 资源、配置、日志的位置（源码 / 冻结版 / 各平台）
 │   ├── http_server.py           静态页面 + /api/*，只绑定 127.0.0.1
-│   ├── cli.py                   入口：浏览器模式 / Windows 托盘 / --sidecar
-│   └── platforms/               base · macos · linux · windows · win32（Win32 托盘）
+│   ├── cli.py                   入口：浏览器模式 / --sidecar
+│   └── platforms/               base · macos · linux · windows · win32（单实例锁）
 ├── web/                         前端静态文件
 ├── apps/desktop/                Tauri v2 桌面版
 │   ├── ui/index.html            启动页（等待后台服务，失败时显示原因）
@@ -54,7 +54,6 @@ WatchMadar/
 ├── packaging/
 │   ├── common.py                PyInstaller 公共配置（资源、排除模块、版本号）
 │   ├── entrypoint.py            冻结版入口
-│   ├── windows/build_exe.py     Windows 托盘版 .exe（原有功能，路径已更新）
 │   └── sidecar/build_sidecar.py 桌面版后台服务（单文件，或 --dev 源码启动器）
 ├── scripts/                     一键启动网页版：macos/ · linux/ · windows/
 ├── tests/
@@ -80,11 +79,11 @@ WatchMadar/
 | 模式 | 启动方式 | 设置文件 `settings.local.json` |
 |---|---|---|
 | 源码 / 网页版 | `python3 server.py`，或 `scripts/` 里的启动脚本 | 仓库根目录（已 git-ignore，与原版一致） |
-| Windows .exe | 双击 `MadarDashboard.exe` | exe 同级目录；不可写时 `%LOCALAPPDATA%\MadarDashboard\` |
+| Windows 桌面版 | `Madar Monitor`（NSIS 安装包） | `%LOCALAPPDATA%\MadarDashboard\` |
 | macOS 桌面版 | `Madar Monitor.app` | `~/Library/Application Support/MadarDashboard/` |
-| Linux 桌面版 | 安装包 | `~/.config/madar-dashboard/` |
+| Linux 桌面版 | `.deb` / `.AppImage` | `~/.config/madar-dashboard/` |
 
-环境变量 `MADAR_SETTINGS_FILE` 或参数 `--settings-file` 可以覆盖以上位置。冻结版在 macOS / Linux 上永远不往 app 包里写文件（否则会破坏签名，升级时也会丢失）。
+环境变量 `MADAR_SETTINGS_FILE` 或参数 `--settings-file` 可以覆盖以上位置。所有平台的桌面版冻结 sidecar 都只往各平台标准用户数据目录写配置，不往安装目录或 app 包里写文件（避免破坏签名或升级/卸载时丢失配置）。
 
 ## 桌面版与核心的约定（sidecar 协议）
 

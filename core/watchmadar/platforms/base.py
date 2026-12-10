@@ -107,12 +107,6 @@ class Platform:
     """Behaviour shared by all platforms; subclasses override what differs."""
 
     name = "generic"
-    # A Python tray icon exists (Windows); elsewhere the desktop app provides one.
-    supports_tray = False
-    # A frozen build keeps settings next to its executable when that folder is
-    # writable (the "unzip and run" Windows build). Elsewhere they always go to
-    # the per-user data directory, never inside an app bundle.
-    portable_settings = False
 
     def data_dir(self) -> Path:
         return Path.home() / ".madar-dashboard"
@@ -125,6 +119,3 @@ class Platform:
 
     def instance_guard(self, data_dir: Path) -> InstanceGuard:
         return PosixInstanceGuard(data_dir / "instance.json")
-
-    def tray(self, **kwargs):
-        raise NotImplementedError(f"no Python tray icon on {self.name}")

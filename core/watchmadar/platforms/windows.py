@@ -1,4 +1,4 @@
-"""Windows: %LOCALAPPDATA% for data, a named mutex, and the notification-area icon."""
+"""Windows: %LOCALAPPDATA% for data and a named mutex for single-instance mode."""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ from .base import InstanceGuard, Platform
 
 class WindowsPlatform(Platform):
     name = "windows"
-    supports_tray = True
-    portable_settings = True
 
     def data_dir(self) -> Path:
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
@@ -24,8 +22,3 @@ class WindowsPlatform(Platform):
         from .win32 import SingleInstanceGuard
 
         return SingleInstanceGuard(data_dir / "instance.json")
-
-    def tray(self, **kwargs):
-        from .win32 import TrayController
-
-        return TrayController(**kwargs)
