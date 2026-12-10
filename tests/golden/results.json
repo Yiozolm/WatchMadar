@@ -128,11 +128,11 @@
   "/styles.css": {
    "cache_control": "no-cache",
    "content_type": "text/css; charset=utf-8",
-   "etag": "\"76fb5af4edb9e378\"",
+   "etag": "\"ef4ea2f145686ab4\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "76fb5af4edb9e378ef7db15e253fa0eda6d326eda9dff7decaa5af27142babd7",
+   "sha256": "ef4ea2f145686ab4889b80587189d33c231afb50f80fdf3ccd7dbba64ab668ea",
    "status": 200
   }
  },

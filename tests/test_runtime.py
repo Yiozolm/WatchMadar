@@ -105,6 +105,28 @@ class PosixGuardTest(unittest.TestCase):
         third.release()
 
 
+class SshSubprocessHygieneTest(unittest.TestCase):
+    def test_ssh_detaches_stdin_from_sidecar_pipe(self):
+        """Inheriting the sidecar's watched stdin pipe deadlocks OpenSSH on Windows."""
+        from watchmadar import ssh
+
+        fake = subprocess.CompletedProcess(["ssh"], 0, stdout="USER|alice\nHOST|login\nSLURM|yes\n", stderr="")
+        with mock.patch("subprocess.run", return_value=fake) as run_mock:
+            ssh.run_remote("echo ok", timeout=5)
+            self.assertEqual(run_mock.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+            ssh.test_connection({"ssh_host": "madar"})
+            self.assertEqual(run_mock.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
+    def test_probe_timeout_error_does_not_dump_command(self):
+        from watchmadar import collector
+
+        err = subprocess.TimeoutExpired(cmd=["ssh", "madar", "secret_long_remote_script"], timeout=20)
+        with mock.patch.object(collector, "_collect_ssh_metrics", side_effect=err):
+            payload = collector._run_probe_singleflight()
+        self.assertFalse(payload["cluster"]["connected"])
+        self.assertEqual(payload["cluster"]["data_error"], "SSH probe timed out after 20s")
+
+
 class ServerBindTest(unittest.TestCase):
     def test_bind_skips_the_reverse_dns_lookup(self):
         """HTTPServer's socket.getfqdn() stalled start-up ~30 s on macOS CI; it must not run."""

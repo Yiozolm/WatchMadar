@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.1.1 — 修复 Windows 桌面版 SSH 死锁
+
+- 修复 Windows Tauri 桌面版必现 20 秒 SSH 超时的问题：`watchmadar-core --sidecar` 通过监听 `stdin` 匿名管道感知主进程退出，此前调用 `ssh` 未传入 `stdin=DEVNULL`，导致 Windows 下 `ssh.exe` 继承同一管道并在同步管道锁上死锁。
+- 优化 SSH 探测超时的错误展示：不再把完整远程探测命令字符串输出到界面，改为简洁的 `SSH probe timed out after 20s`。
+- 修复侧边栏连接状态卡片在出现长错误文本时横向溢出边框及状态圆点被压扁的样式问题。
+
 ## 1.1.0 — 跨平台
 
 - 单文件 `server.py` 拆分为平台无关的 `core/watchmadar` 包（远程命令、SSH、解析、采集缓存、HTTP、设置、路径），

@@ -60,6 +60,10 @@ def ssh_command(command: str, host: str | None = None, user: str | None = None, 
 def run_remote(command: str, timeout: float | None = None) -> str:
     completed = subprocess.run(
         ssh_command(command),
+        # Never inherit stdin: in --sidecar mode stdin is an open pipe watched
+        # by a reader thread, and on Windows inheriting that pipe into ssh.exe
+        # deadlocks on the synchronous pipe lock until timeout.
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -132,6 +136,7 @@ def test_connection(data: dict) -> dict:
     try:
         completed = subprocess.run(
             ssh_command(TEST_COMMAND, host=host, user=user, port=port),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

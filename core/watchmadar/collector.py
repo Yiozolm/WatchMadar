@@ -498,7 +498,11 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
             gen = _CACHE_GEN
         try:
             payload = _collect_ssh_metrics(force_du=force_du, force_static=force_static)
-        except (OSError, json.JSONDecodeError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            secs = f"{exc.timeout:g}s" if exc.timeout else "timeout"
+            payload = disconnected_payload(f"SSH probe timed out after {secs}")
+            print(f"[madar-dashboard] SSH probe timed out after {secs}")
+        except (OSError, json.JSONDecodeError, RuntimeError) as exc:
             payload = disconnected_payload(str(exc))
             print(f"[madar-dashboard] SSH probe failed: {exc}")
         du_at = _current_du_at()
