@@ -91,6 +91,11 @@ jobs:
         run: |
           npm ci
           npx tauri build --bundles "${{ matrix.bundles }}"
+      # Launch the signed copy inside the .app: signing problems (such as hardened
+      # runtime on an ad-hoc build, which blocks the bundled Python) only show there.
+      - name: Smoke-test the packaged core (macOS)
+        if: runner.os == 'macOS'
+        run: python packaging/sidecar/smoke_test.py "apps/desktop/src-tauri/target/release/bundle/macos/Madar Monitor.app/Contents/MacOS/watchmadar-core"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}

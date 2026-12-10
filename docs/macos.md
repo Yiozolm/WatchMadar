@@ -58,6 +58,10 @@ python3 server.py --browser
 - 这个 app 没有 Apple 开发者签名，第一次打开会被拦下。到"系统设置 → 隐私与安全性"，在页面下方点"仍要打开"；或者在终端执行
   `xattr -dr com.apple.quarantine "/Applications/Madar Monitor.app"`。
 - 自己在本机构建的 app 没有这个限制。
+- 1.1.0–1.1.2 的 `.dmg` 打开后会显示"后台服务启动失败"，详情里有 `not valid for use in process … Team IDs`：
+  这几个版本用临时签名的同时开启了强化运行时（hardened runtime），macOS 因此拒绝加载后台服务自带的 Python。
+  请换用 1.1.3 及以后的版本（`tauri.conf.json` 里 `bundle.macOS.hardenedRuntime` 已设为 `false`）。
+  以后改用 Apple 开发者证书签名并公证时，再打开强化运行时。
 
 ### 自己构建
 
@@ -99,7 +103,7 @@ Intel Mac 在本机执行同样的命令即可，产物名里会是 `x86_64-appl
 | 页面显示"认证失败：密钥未被接受" | 终端里 `ssh madar hostname` 是否需要密码？按第 1 步配置密钥。 |
 | "无法解析主机名" / "网络不可达" | 检查 `~/.ssh/config` 里的别名、校园网或 VPN。 |
 | 网页版提示需要 Python 3 | `xcode-select --install`，或安装 python.org / Homebrew 的 Python。 |
-| 桌面版启动页显示"后台服务启动失败" | 构建时漏了 `build_sidecar.py`；按启动页提示重新构建。 |
+| 桌面版启动页显示"后台服务启动失败" | 详情里有 `Team IDs`：换用 1.1.3 及以后的版本（见上文"直接下载"）。其他情况多半是构建时漏了 `build_sidecar.py`，按启动页提示重新构建。 |
 | 打开 app 提示"已损坏"或"无法验证开发者" | 见上文"直接下载"中的 `xattr` 命令。 |
 | 端口 8766 被占用 | 会自动改用 8767 起的下一个空闲端口。 |
 | 系统询问是否允许"查找本地网络上的设备" | 选"允许"。集群登录节点在校园内网时，macOS 15 起需要这项权限才能 SSH 过去；之后可在"系统设置 → 隐私与安全性 → 本地网络"里修改。 |

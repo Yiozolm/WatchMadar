@@ -37,6 +37,14 @@ class ProjectLayoutTest(unittest.TestCase):
         self.assertIn('NAME = "watchmadar-core"', build_script)
         self.assertIn('const READY_PREFIX: &str = "WATCHMADAR_READY ";', sidecar_rs)
 
+    def test_adhoc_macos_build_has_no_hardened_runtime(self):
+        """Hardened runtime turns on library validation, and an ad-hoc signed process may then
+        load only Apple's libraries, so the core could not load its bundled Python (1.1.0-1.1.2).
+        Turn it back on only together with a Developer ID signature for notarisation."""
+        macos = json.loads((DESKTOP / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))["bundle"]["macOS"]
+        if macos.get("signingIdentity") == "-":
+            self.assertIs(macos.get("hardenedRuntime"), False)
+
     def test_ready_prefix_matches_core(self):
         from watchmadar import cli
 

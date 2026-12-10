@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.1.3 — 修复 macOS 桌面版后台服务无法启动
+
+- 修复 macOS 桌面版（1.1.0–1.1.2）打开后显示"后台服务启动失败"的问题：安装包用临时签名（ad-hoc）的同时开启了强化运行时（hardened runtime），
+  macOS 的库校验因此拒绝加载后台服务（PyInstaller 单文件包）解压出的 Python（`… not valid for use in process … different Team IDs`）。
+  现在临时签名构建不再开启强化运行时（`bundle.macOS.hardenedRuntime: false`）；以后改用 Apple 开发者证书签名并公证时再打开。
+- CI 打包 macOS 版后会直接启动 `.app` 里签过名的后台服务，等它报告就绪，这类签名问题在发版前就能发现。
+
 ## 1.1.2 — 修复界面元素碰撞
 
 - 修复统计卡片（`.stat-card`）底部说明栏采用绝对定位导致英文/窄屏下主数值折行压到底栏的问题（如优先级页 `None Queued` 与底栏重叠），改为纵向 Flex 文档流布局并开启副标签干净换行。
