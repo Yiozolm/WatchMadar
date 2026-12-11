@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.0 — 新增 Windows 单文件便携版
+
+- 新增 Windows 单文件便携版（`Madar Monitor_1.2.0_x64-portable.exe`）：下载后无需安装、双击即可直接运行，功能与 NSIS 安装版完全一致（原生窗口、系统托盘、单实例保护、关闭窗口后台运行）。
+  - 通过 Tauri 桌面端可选 `embedded-sidecar` 特性将 `watchmadar-core.exe` 直接内嵌进单个可执行文件，首次启动解压并校验 SHA-256 后缓存于 `%LOCALAPPDATA%\io.github.yiozolm.watchmadar\sidecar\`，后续启动直接复用缓存并自动清理旧版本。
+  - 采集配置（`settings.local.json`）与 WebView2 偏好继续保存在 `%LOCALAPPDATA%`，与 NSIS 安装版共享设置、升级替换不丢配置。
+- 新增 Windows 便携版构建脚本 `packaging/windows/build_portable.py`（及 `npm run build:portable`），CI 打 tag 发版时自动同时构建并发布 Windows NSIS 安装包与单文件便携版，并补充 Windows 打包核心的冒烟测试。
+- 修复桌面端异常终止/强杀导致 `stdout` 管道同步关闭时，后台 `watchmadar-core --sidecar` 的 `stdin` 监听线程因 `BrokenPipeError` 未执行 `server.shutdown()` 的问题。
+
 ## 1.1.3 — 修复 macOS 桌面版后台服务无法启动
 
 - 修复 macOS 桌面版（1.1.0–1.1.2）打开后显示"后台服务启动失败"的问题：安装包用临时签名（ad-hoc）的同时开启了强化运行时（hardened runtime），

@@ -11,4 +11,4 @@ Layers (see docs/ARCHITECTURE.md):
 """
 
 APP_NAME = "Madar HPC Resource Monitor"
-APP_VERSION = "1.1.3"  # Shared across core, desktop app (Tauri) and release tags
+APP_VERSION = "1.2.0"  # Shared across core, desktop app (Tauri) and release tags
