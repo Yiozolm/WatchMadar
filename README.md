@@ -5,7 +5,7 @@
 | 平台 | 桌面版 `apps/desktop`（Tauri 安装包，推荐） | 网页版（本机 Python 服务 + 浏览器） |
 |---|---|---|
 | macOS | `Madar Monitor.app` / `.dmg`（Apple Silicon），见 [docs/macos.md](docs/macos.md) | `python3 server.py --browser` 或双击 `scripts/macos/start-madar.command` |
-| Windows | NSIS 安装包（`*-setup.exe`） | `python server.py --browser` 或双击 `scripts/windows/start-madar.bat` |
+| Windows | NSIS 安装包（`*-setup.exe`）/ 单文件便携版（`*-portable.exe`） | `python server.py --browser` 或双击 `scripts/windows/start-madar.bat` |
 | Linux | `.deb` / `.AppImage` | `python3 server.py --browser` 或运行 `scripts/linux/start-madar.sh` |
 
 架构、目录规划和后续路线见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -19,7 +19,7 @@
 前往 [GitHub Releases](https://github.com/Yiozolm/WatchMadar/releases) 下载对应平台的安装包：
 
 - **macOS (Apple Silicon)**：`Madar Monitor_*_aarch64.dmg`。未做 Apple 开发者签名，首次打开若提示无法验证，可在“系统设置 → 隐私与安全性”点击“仍要打开”，或在终端运行 `xattr -dr com.apple.quarantine "/Applications/Madar Monitor.app"`。
-- **Windows (x64)**：`Madar Monitor_*_x64-setup.exe`（用户级 NSIS 安装包，无需管理员权限）。未做商业代码签名，若触发 Windows SmartScreen，点击“更多信息 → 仍要运行”即可。
+- **Windows (x64)**：`Madar Monitor_*_x64-setup.exe`（用户级 NSIS 安装包，无需管理员权限）或 `Madar Monitor_*_x64-portable.exe`（单文件便携版，下载双击即用，与安装版共用 `%LOCALAPPDATA%` 下的配置）。未做商业代码签名，若触发 Windows SmartScreen，点击“更多信息 → 仍要运行”即可。
 - **Linux (x64)**：`*.deb` 或 `*.AppImage`。
 
 ### 自行构建
@@ -28,6 +28,8 @@
 python3 -m pip install pyinstaller
 python3 packaging/sidecar/build_sidecar.py   # 在目标平台上构建核心 sidecar
 cd apps/desktop && npm install && npm run tauri build
+# Windows 还可额外构建单文件便携版：
+# python packaging/windows/build_portable.py
 ```
 
 macOS 的完整步骤、签名提示和常见问题见 [docs/macos.md](docs/macos.md)，开发说明见 [apps/desktop/README.md](apps/desktop/README.md)。

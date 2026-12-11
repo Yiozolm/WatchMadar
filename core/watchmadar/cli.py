@@ -73,7 +73,10 @@ def _shutdown_when_stdin_closes(server) -> bool:
                 pass
         except (OSError, ValueError):
             pass
-        print("[madar-dashboard] parent closed stdin, shutting down", flush=True)
+        try:
+            print("[madar-dashboard] parent closed stdin, shutting down", flush=True)
+        except OSError:
+            pass
         server.shutdown()
 
     threading.Thread(target=_watch, name="stdin-watch", daemon=True).start()

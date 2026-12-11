@@ -5,16 +5,30 @@
 //! locations. It exits by itself when its stdin closes, which happens when
 //! this app exits for any reason, so no orphaned collector is left behind.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime, Url, Webview};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 use crate::MAIN_WINDOW;
+
+#[cfg(all(feature = "embedded-sidecar", not(debug_assertions), dev))]
+compile_error!(
+    "Release embedded-sidecar builds must also enable `tauri/custom-protocol` so the startup UI is embedded."
+);
+
+#[cfg(feature = "embedded-sidecar")]
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_sidecar.rs"));
+}
 
 /// Name in `bundle.externalBin`, without the target-triple suffix.
 const SIDECAR: &str = "watchmadar-core";
@@ -24,6 +38,10 @@ const READY_PREFIX: &str = "WATCHMADAR_READY ";
 const FIRST_PORT: &str = "8766";
 /// Lines of core output kept for the error message if it dies.
 const KEEP_LINES: usize = 12;
+const CACHE_PREFIX: &str = "watchmadar-core-";
+#[cfg(feature = "embedded-sidecar")]
+const SPAWN_RETRY_DELAYS_MS: &[u64] = &[100, 200, 400, 800, 1000];
+static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Ready {
@@ -56,54 +74,306 @@ pub fn ready<R: Runtime>(app: &AppHandle<R>) -> Option<Ready> {
     app.state::<CoreState>().ready.lock().ok()?.clone()
 }
 
+#[cfg(not(feature = "embedded-sidecar"))]
 pub fn start(app: AppHandle) {
     let command = match app.shell().sidecar(SIDECAR) {
         Ok(command) => command.args(["--sidecar", "--port", FIRST_PORT]),
         Err(err) => return fail(&app, &format!("找不到后台服务 {SIDECAR} / sidecar not found: {err}")),
     };
-    let (mut events, child) = match command.spawn() {
+    let (events, child) = match command.spawn() {
         Ok(spawned) => spawned,
         Err(err) => return fail(&app, &format!("无法启动后台服务 {SIDECAR} / could not start: {err}")),
     };
-    if let Ok(mut slot) = app.state::<CoreState>().child.lock() {
-        *slot = Some(child);
+    if !store_child_or_stop(&app, child) {
+        return;
     }
+    tauri::async_runtime::spawn(watch_events(app, events));
+}
 
+#[cfg(feature = "embedded-sidecar")]
+pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut recent: Vec<String> = Vec::new();
-        while let Some(event) = events.recv().await {
-            match event {
-                CommandEvent::Stdout(bytes) => {
-                    for line in String::from_utf8_lossy(&bytes).lines() {
-                        match line.strip_prefix(READY_PREFIX) {
-                            Some(json) => match serde_json::from_str::<Ready>(json) {
-                                Ok(ready) => on_ready(&app, ready),
-                                Err(err) => remember(&mut recent, format!("unreadable READY line: {err}")),
-                            },
-                            None => remember(&mut recent, line.to_string()),
-                        }
+        let app_for_init = app.clone();
+        let spawned = tauri::async_runtime::spawn_blocking(move || {
+            let sidecar_path = prepare_embedded_sidecar(&app_for_init)?;
+            if app_for_init.state::<CoreState>().stopping.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            spawn_extracted_with_retry(&app_for_init, &sidecar_path).map(Some)
+        })
+        .await;
+
+        let (events, child) = match spawned {
+            Ok(Ok(Some(pair))) => pair,
+            Ok(Ok(None)) => return,
+            Ok(Err(err)) => {
+                if !app.state::<CoreState>().stopping.load(Ordering::SeqCst) {
+                    fail(&app, &err);
+                }
+                return;
+            }
+            Err(err) => {
+                if !app.state::<CoreState>().stopping.load(Ordering::SeqCst) {
+                    fail(
+                        &app,
+                        &format!("准备内置后台服务失败 / failed to prepare embedded sidecar: {err}"),
+                    );
+                }
+                return;
+            }
+        };
+
+        if !store_child_or_stop(&app, child) {
+            return;
+        }
+        watch_events(app, events).await;
+    });
+}
+
+fn store_child_or_stop<R: Runtime>(app: &AppHandle<R>, child: CommandChild) -> bool {
+    let state = app.state::<CoreState>();
+    let mut slot = match state.child.lock() {
+        Ok(slot) => slot,
+        Err(_) => {
+            let _ = child.kill();
+            return false;
+        }
+    };
+    if state.stopping.load(Ordering::SeqCst) {
+        drop(slot);
+        let _ = child.kill();
+        return false;
+    }
+    *slot = Some(child);
+    true
+}
+
+async fn watch_events(app: AppHandle, mut events: tauri::async_runtime::Receiver<CommandEvent>) {
+    let mut recent: Vec<String> = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            CommandEvent::Stdout(bytes) => {
+                for line in String::from_utf8_lossy(&bytes).lines() {
+                    match line.strip_prefix(READY_PREFIX) {
+                        Some(json) => match serde_json::from_str::<Ready>(json) {
+                            Ok(ready) => on_ready(&app, ready),
+                            Err(err) => remember(&mut recent, format!("unreadable READY line: {err}")),
+                        },
+                        None => remember(&mut recent, line.to_string()),
                     }
                 }
-                CommandEvent::Stderr(bytes) => {
-                    for line in String::from_utf8_lossy(&bytes).lines() {
-                        remember(&mut recent, line.to_string());
-                    }
+            }
+            CommandEvent::Stderr(bytes) => {
+                for line in String::from_utf8_lossy(&bytes).lines() {
+                    remember(&mut recent, line.to_string());
                 }
-                CommandEvent::Error(err) => remember(&mut recent, err),
-                CommandEvent::Terminated(status) => {
-                    if !app.state::<CoreState>().stopping.load(Ordering::SeqCst) {
-                        let code = status.code.map_or_else(|| "signal".to_string(), |code| code.to_string());
-                        fail(
-                            &app,
-                            &format!("后台服务意外退出 / the collector exited (code {code})\n\n{}", recent.join("\n")),
-                        );
-                    }
-                    break;
+            }
+            CommandEvent::Error(err) => remember(&mut recent, err),
+            CommandEvent::Terminated(status) => {
+                if !app.state::<CoreState>().stopping.load(Ordering::SeqCst) {
+                    let code = status.code.map_or_else(|| "signal".to_string(), |code| code.to_string());
+                    fail(
+                        &app,
+                        &format!("后台服务意外退出 / the collector exited (code {code})\n\n{}", recent.join("\n")),
+                    );
                 }
-                _ => {}
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(feature = "embedded-sidecar")]
+fn prepare_embedded_sidecar(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(local_data) = app.path().app_local_data_dir() {
+        candidates.push(local_data.join("sidecar"));
+    }
+    candidates.push(std::env::temp_dir().join("watchmadar-sidecar"));
+
+    let mut errors = Vec::new();
+    for dir in candidates {
+        match ensure_extracted_sidecar(
+            &dir,
+            env!("CARGO_PKG_VERSION"),
+            embedded::SIDECAR_SHA256,
+            embedded::SIDECAR_LEN,
+            || embedded::SIDECAR_BYTES,
+        ) {
+            Ok(path) => return Ok(path),
+            Err(err) => errors.push(format!("{}: {err}", dir.display())),
+        }
+    }
+    Err(format!(
+        "无法解压内置后台服务 {SIDECAR} / could not extract embedded sidecar:\n{}",
+        errors.join("\n")
+    ))
+}
+
+#[cfg(feature = "embedded-sidecar")]
+fn spawn_extracted_with_retry(
+    app: &AppHandle,
+    sidecar_path: &Path,
+) -> Result<(tauri::async_runtime::Receiver<CommandEvent>, CommandChild), String> {
+    let mut attempt = 0usize;
+    loop {
+        if app.state::<CoreState>().stopping.load(Ordering::SeqCst) {
+            return Err("stopping".to_string());
+        }
+        let result = app
+            .shell()
+            .command(sidecar_path)
+            .args(["--sidecar", "--port", FIRST_PORT])
+            .spawn();
+        match result {
+            Ok(spawned) => return Ok(spawned),
+            Err(err) => {
+                let message = err.to_string();
+                if attempt < SPAWN_RETRY_DELAYS_MS.len() && is_retryable_spawn_error(&message) {
+                    let delay = SPAWN_RETRY_DELAYS_MS[attempt];
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    continue;
+                }
+                return Err(format!("无法启动后台服务 {SIDECAR} / could not start: {message}"));
             }
         }
-    });
+    }
+}
+
+/// File name of the cached sidecar binary inside the per-user cache folder.
+#[allow(dead_code)]
+fn cached_sidecar_name(version: &str, sha256_hex: &str) -> String {
+    let short = &sha256_hex[..12.min(sha256_hex.len())];
+    format!("{CACHE_PREFIX}{version}-{short}{}", std::env::consts::EXE_SUFFIX)
+}
+
+#[allow(dead_code)]
+fn sha256_hex_from_reader(mut reader: impl Read) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
+fn sha256_file(path: &Path) -> io::Result<String> {
+    sha256_hex_from_reader(BufReader::new(File::open(path)?))
+}
+
+#[allow(dead_code)]
+fn is_valid_cached_file(path: &Path, expected_len: u64, expected_sha256: &str) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != expected_len {
+        return false;
+    }
+    sha256_file(path).is_ok_and(|digest| digest.eq_ignore_ascii_case(expected_sha256))
+}
+
+/// Reuse a verified cached copy without touching `bytes()`, or atomically
+/// extract a fresh copy and prune stale sidecar versions.
+#[allow(dead_code)]
+fn ensure_extracted_sidecar<F>(
+    cache_dir: &Path,
+    version: &str,
+    expected_sha256: &str,
+    expected_len: u64,
+    bytes: F,
+) -> io::Result<PathBuf>
+where
+    F: FnOnce() -> &'static [u8],
+{
+    let target = cache_dir.join(cached_sidecar_name(version, expected_sha256));
+    if is_valid_cached_file(&target, expected_len, expected_sha256) {
+        cleanup_stale_sidecars(cache_dir, &target);
+        return Ok(target);
+    }
+
+    fs::create_dir_all(cache_dir)?;
+    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let short = &expected_sha256[..12.min(expected_sha256.len())];
+    let tmp = cache_dir.join(format!(
+        "{CACHE_PREFIX}{version}-{short}.{}.{nonce}.tmp",
+        std::process::id()
+    ));
+
+    let write_result = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes())?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+
+    if target.exists() {
+        let _ = fs::remove_file(&target);
+    }
+    if let Err(err) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        if is_valid_cached_file(&target, expected_len, expected_sha256) {
+            cleanup_stale_sidecars(cache_dir, &target);
+            return Ok(target);
+        }
+        return Err(err);
+    }
+
+    cleanup_stale_sidecars(cache_dir, &target);
+    Ok(target)
+}
+
+#[allow(dead_code)]
+fn cleanup_stale_sidecars(cache_dir: &Path, keep: &Path) {
+    let keep_name = keep.file_name();
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if Some(name.as_os_str()) == keep_name {
+            continue;
+        }
+        if name.to_string_lossy().starts_with(CACHE_PREFIX) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Antivirus real-time scanning on Windows can momentarily hold a newly written
+/// executable with ERROR_SHARING_VIOLATION (32) right before CreateProcess.
+#[allow(dead_code)]
+fn is_retryable_spawn_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("os error 32")
+        || lower.contains("os error 33")
+        || lower.contains("os error 26")
+        || lower.contains("being used by another process")
+        || lower.contains("text file busy")
 }
 
 /// Called when the app exits: stop the core. Should a forced kill leave the
@@ -197,5 +467,97 @@ mod tests {
             error_script("a \"quoted\"\nline"),
             r#"window.showStartupError && window.showStartupError("a \"quoted\"\nline")"#
         );
+    }
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let seq = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "watchmadar-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cached_sidecar_name_uses_version_and_short_hash() {
+        let name = cached_sidecar_name("1.1.3", "0123456789abcdef9999");
+        assert_eq!(
+            name,
+            format!("watchmadar-core-1.1.3-0123456789ab{}", std::env::consts::EXE_SUFFIX)
+        );
+    }
+
+    #[test]
+    fn extracts_once_then_reuses_valid_cache_without_touching_payload() {
+        const PAYLOAD: &[u8] = b"fake-watchmadar-core-binary-payload";
+        let digest = sha256_hex_from_reader(PAYLOAD).unwrap();
+        let dir = temp_test_dir("extract-reuse");
+
+        let first = ensure_extracted_sidecar(&dir, "1.1.3", &digest, PAYLOAD.len() as u64, || PAYLOAD).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), PAYLOAD);
+
+        let second = ensure_extracted_sidecar(&dir, "1.1.3", &digest, PAYLOAD.len() as u64, || {
+            panic!("warm cache hit must not touch embedded bytes")
+        })
+        .unwrap();
+        assert_eq!(first, second);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reextracts_corrupted_cache_and_prunes_stale_versions() {
+        const PAYLOAD: &[u8] = b"valid-sidecar-bytes-v2";
+        let digest = sha256_hex_from_reader(PAYLOAD).unwrap();
+        let dir = temp_test_dir("reextract-prune");
+
+        let stale = dir.join(cached_sidecar_name("1.1.2", "aaaaaaaaaaaa0000"));
+        let unrelated = dir.join("keep-me.txt");
+        fs::write(&stale, b"old-version").unwrap();
+        fs::write(&unrelated, b"unrelated").unwrap();
+
+        let target = dir.join(cached_sidecar_name("1.1.3", &digest));
+        fs::write(&target, b"corrupted").unwrap();
+
+        let extracted = ensure_extracted_sidecar(&dir, "1.1.3", &digest, PAYLOAD.len() as u64, || PAYLOAD).unwrap();
+        assert_eq!(extracted, target);
+        assert_eq!(fs::read(&extracted).unwrap(), PAYLOAD);
+        assert!(!stale.exists(), "older sidecar version should be cleaned up");
+        assert!(unrelated.exists(), "unrelated files in cache dir must remain untouched");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_retryable_spawn_errors() {
+        assert!(is_retryable_spawn_error("The process cannot access the file because it is being used by another process. (os error 32)"));
+        assert!(is_retryable_spawn_error("Text file busy (os error 26)"));
+        assert!(!is_retryable_spawn_error("Access is denied. (os error 5)"));
+    }
+
+    #[cfg(feature = "embedded-sidecar")]
+    #[test]
+    fn embedded_sidecar_matches_compile_time_digest_and_extracts() {
+        assert_eq!(embedded::SIDECAR_BYTES.len() as u64, embedded::SIDECAR_LEN);
+        assert!(embedded::SIDECAR_LEN > 0);
+        let actual = sha256_hex_from_reader(embedded::SIDECAR_BYTES).unwrap();
+        assert_eq!(actual, embedded::SIDECAR_SHA256);
+
+        let dir = temp_test_dir("embedded-real");
+        let extracted = ensure_extracted_sidecar(
+            &dir,
+            env!("CARGO_PKG_VERSION"),
+            embedded::SIDECAR_SHA256,
+            embedded::SIDECAR_LEN,
+            || embedded::SIDECAR_BYTES,
+        )
+        .unwrap();
+        assert!(is_valid_cached_file(&extracted, embedded::SIDECAR_LEN, embedded::SIDECAR_SHA256));
+        #[cfg(windows)]
+        assert_eq!(&fs::read(&extracted).unwrap()[..2], b"MZ");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

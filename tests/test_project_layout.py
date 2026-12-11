@@ -66,6 +66,23 @@ class ProjectLayoutTest(unittest.TestCase):
         for name in ("tray-template.png", "tray.png"):
             self.assertTrue((icons / name).is_file(), name)
 
+    def test_windows_portable_config_matches_desktop_crate(self):
+        sys.path.insert(0, str(ROOT / "packaging" / "windows"))
+        import build_portable  # noqa: E402
+
+        cargo_toml = (DESKTOP / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        build_rs = (DESKTOP / "src-tauri" / "build.rs").read_text(encoding="utf-8")
+        self.assertIn(f"{build_portable.PORTABLE_FEATURE} = []", cargo_toml)
+        self.assertIn(f'feature = "{build_portable.PORTABLE_FEATURE}"', build_rs)
+        self.assertIn("tauri/custom-protocol", build_portable.CARGO_FEATURES)
+        self.assertIn(f'name = "{build_portable.BIN_NAME}"', cargo_toml)
+        self.assertEqual(build_portable.windows_arch_label("x86_64-pc-windows-msvc"), "x64")
+        self.assertEqual(build_portable.windows_arch_label("aarch64-pc-windows-msvc"), "arm64")
+        self.assertEqual(
+            build_portable.portable_filename("Madar Monitor", APP_VERSION, "x86_64-pc-windows-msvc"),
+            f"Madar Monitor_{APP_VERSION}_x64-portable.exe",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

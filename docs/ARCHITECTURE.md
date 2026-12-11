@@ -54,7 +54,8 @@ WatchMadar/
 ├── packaging/
 │   ├── common.py                PyInstaller 公共配置（资源、排除模块、版本号）
 │   ├── entrypoint.py            冻结版入口
-│   └── sidecar/build_sidecar.py 桌面版后台服务（单文件，或 --dev 源码启动器）
+│   ├── sidecar/build_sidecar.py 桌面版后台服务（单文件，或 --dev 源码启动器）
+│   └── windows/build_portable.py Windows 单文件便携版（内嵌 sidecar）
 ├── scripts/                     一键启动网页版：macos/ · linux/ · windows/
 ├── tests/
 │   ├── fake_cluster/            假登录节点：假 ssh + Slurm/df/du 桩 + 样例输出
@@ -79,7 +80,7 @@ WatchMadar/
 | 模式 | 启动方式 | 设置文件 `settings.local.json` |
 |---|---|---|
 | 源码 / 网页版 | `python3 server.py`，或 `scripts/` 里的启动脚本 | 仓库根目录（已 git-ignore，与原版一致） |
-| Windows 桌面版 | `Madar Monitor`（NSIS 安装包） | `%LOCALAPPDATA%\MadarDashboard\` |
+| Windows 桌面版 | `Madar Monitor`（NSIS 安装包 / 单文件便携版 `*-portable.exe`） | `%LOCALAPPDATA%\MadarDashboard\`（便携版内置核心首次启动缓存于 `%LOCALAPPDATA%\io.github.yiozolm.watchmadar\sidecar\`） |
 | macOS 桌面版 | `Madar Monitor.app` | `~/Library/Application Support/MadarDashboard/` |
 | Linux 桌面版 | `.deb` / `.AppImage` | `~/.config/madar-dashboard/` |
 

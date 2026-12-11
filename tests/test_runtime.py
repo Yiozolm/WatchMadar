@@ -140,6 +140,29 @@ class ServerBindTest(unittest.TestCase):
         finally:
             server.server_close()
 
+    def test_stdin_eof_still_shuts_down_when_stdout_pipe_is_broken(self):
+        """If the desktop app is force-killed, stdout closes together with stdin."""
+        from watchmadar import cli
+
+        r_fd, w_fd = os.pipe()
+        reader = os.fdopen(r_fd, "rb", buffering=0)
+        fake_stdin = mock.Mock(buffer=reader)
+        server = mock.Mock()
+        try:
+            with mock.patch.object(sys, "stdin", fake_stdin), \
+                    mock.patch("builtins.print", side_effect=BrokenPipeError("broken stdout")):
+                self.assertTrue(cli._shutdown_when_stdin_closes(server))
+                os.close(w_fd)
+                w_fd = -1
+                deadline = time.monotonic() + 5
+                while not server.shutdown.called and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                server.shutdown.assert_called_once()
+        finally:
+            if w_fd >= 0:
+                os.close(w_fd)
+            reader.close()
+
 
 @unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")
 class SidecarProtocolTest(unittest.TestCase):

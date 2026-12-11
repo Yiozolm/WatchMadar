@@ -9,6 +9,7 @@
     "sidecar:dev": "python3 ../../packaging/sidecar/build_sidecar.py --dev",
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:portable": "python ../../packaging/windows/build_portable.py",
     "icons": "python3 scripts/make_icons.py && tauri icon src-tauri/icons/app-icon.png"
   },
   "devDependencies": {

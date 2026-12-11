@@ -40,7 +40,13 @@ npm install
 npm run tauri build                             # macOS 可加 -- --bundles app,dmg
 ```
 
-产物在 `src-tauri/target/release/bundle/`。`.github/workflows/ci.yml` 里的 `desktop` 任务会在 macOS（Apple Silicon）、Windows、Linux 上自动完成同样的步骤并上传安装包。
+Windows 上也可以在构建完 sidecar 后生成单文件便携版（将 `watchmadar-core.exe` 直接内嵌进桌面端可执行文件，首次启动解压缓存到 `%LOCALAPPDATA%\io.github.yiozolm.watchmadar\sidecar`，后续复用缓存，配置仍与安装版共用 `%LOCALAPPDATA%\MadarDashboard\`）：
+
+```powershell
+python packaging/windows/build_portable.py      # → src-tauri/target/release/bundle/portable/*-portable.exe
+```
+
+产物在 `src-tauri/target/release/bundle/`。`.github/workflows/ci.yml` 里的 `desktop` 任务会在 macOS（Apple Silicon）、Windows（NSIS 安装包 + 单文件便携版）、Linux 上自动完成同样的步骤并上传安装包。
 
 ## 图标
 
