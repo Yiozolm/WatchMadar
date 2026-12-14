@@ -24,16 +24,38 @@ TEST_COMMAND = (
     r'''if command -v squeue >/dev/null 2>&1; then echo 'SLURM|yes'; else echo 'SLURM|no'; fi'''
 )
 
-# Sizes of the top-level entries of $HOME, each scan capped at 35 s, run in the background.
-DU_COMMAND = r'''printf 'HOME_PATH|'; printf '%s\n' "$HOME"; printf 'HOME_DIRS|\n'; for d in "$HOME"/.[!.]* "$HOME"/*; do [ -e "$d" ] && [ ! -L "$d" ] && (timeout 35 du -sk -x "$d" 2>/dev/null &); done; wait; true'''
+# Sizes of the top-level entries of $HOME, bounded to 12 concurrent NFS walks
+# with a 120 s cap per entry; timed-out entries emit TIMEOUT\t<path> instead
+# of disappearing silently.
+DU_COMMAND = (
+    r'''printf 'HOME_PATH|'; printf '%s\n' "$HOME"; printf 'HOME_DIRS|\n'; '''
+    r'''madar_n=0; for d in "$HOME"/.[!.]* "$HOME"/*; do '''
+    r'''[ -e "$d" ] && [ ! -L "$d" ] || continue; '''
+    r'''(madar_out=$(timeout 120 du -sk -x "$d" 2>/dev/null); madar_rc=$?; '''
+    r'''if [ -n "$madar_out" ]; then printf '%s\n' "$madar_out"; '''
+    r'''elif [ "$madar_rc" -eq 124 ] || [ "$madar_rc" -eq 137 ] || [ "$madar_rc" -eq 143 ]; then printf 'TIMEOUT\t%s\n' "$d"; fi) & '''
+    r'''madar_n=$((madar_n + 1)); if [ "$madar_n" -ge 12 ]; then wait; madar_n=0; fi; '''
+    r'''done; wait; true'''
+)
+
+# Official Madar (and legacy AlMesbar) login quota banner script, which reads
+# OceanStor user + project quotas from the cluster exporter in <0.2 s.
+QUOTA_COMMAND = (
+    r'''(for madar_q in /apps/rc_util/admin_tools/scripts/user_disk_usage.sh /apps/rc_util/script/user_disk_usage.sh; do '''
+    r'''if [ -x "$madar_q" ]; then timeout 5 "$madar_q" 2>/dev/null; break; fi; done)'''
+)
 
 
-def build_probe_command(need_static: bool, need_init_fs: bool) -> str:
+def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool | None = None) -> str:
     """The shell text of one refresh.
 
     ``need_static`` adds the slow-changing partition, priority-config and QoS
-    queries; ``need_init_fs`` adds the one-time $HOME / project storage probe.
+    queries; ``need_init_fs`` adds the one-time $HOME / project storage probe;
+    ``need_quota`` runs the cluster's fast user/project quota banner script
+    (defaults to ``need_init_fs`` when omitted).
     """
+    if need_quota is None:
+        need_quota = need_init_fs
     # Run independent Slurm queries in parallel inside a single SSH round-trip.
     parts = [
         r'''madar_u=$(id -un 2>/dev/null); [ -n "$madar_u" ] || madar_u=$(whoami 2>/dev/null); '''
@@ -63,6 +85,8 @@ def build_probe_command(need_static: bool, need_init_fs: bool) -> str:
             r'''for madar_a in $(sacctmgr -nP show assoc user="$madar_u" format=Account 2>/dev/null | sort -u); do '''
             r'''[ -d "/dpc/$madar_a" ] && printf 'PROJECT_DIR|/dpc/%s\n' "$madar_a"; done) >"$madar_d/storage" 2>/dev/null & '''
         )
+    if need_quota:
+        parts.append(QUOTA_COMMAND + r''' >"$madar_d/quota" 2>/dev/null & ''')
 
     parts.append(
         r'''wait; '''
@@ -82,6 +106,8 @@ def build_probe_command(need_static: bool, need_init_fs: bool) -> str:
         )
     if need_init_fs:
         parts.append(r'''; printf '__MADAR_STORAGE__\n'; cat "$madar_d/storage" 2>/dev/null''')
+    if need_quota:
+        parts.append(r'''; printf '__MADAR_QUOTA__\n'; cat "$madar_d/quota" 2>/dev/null''')
     parts.append("; true")
     probe_command = "".join(parts)
     return probe_command
@@ -91,7 +117,7 @@ def split_sections(raw: str) -> dict[str, list[str]]:
     """Split the probe's output at its marker lines into lists of lines."""
     sections = {
         "partitions": [], "nodes": [], "queue": [], "sprio": [], "sshare": [], "prio_cfg": [],
-        "qos": [], "my_qos": [], "my_jobs": [], "assoc": [], "storage": [],
+        "qos": [], "my_qos": [], "my_jobs": [], "assoc": [], "storage": [], "quota": [],
     }
     marker_map = {
         "__MADAR_PARTITIONS__": "partitions",
@@ -105,6 +131,7 @@ def split_sections(raw: str) -> dict[str, list[str]]:
         "__MADAR_MYJOBS__": "my_jobs",
         "__MADAR_ASSOC__": "assoc",
         "__MADAR_STORAGE__": "storage",
+        "__MADAR_QUOTA__": "quota",
     }
     current = None
     for line in raw.splitlines():

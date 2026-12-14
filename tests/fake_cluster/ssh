@@ -112,9 +112,12 @@ def main() -> int:
         "LOGNAME": user,
         "FAKE_CLUSTER_DATA": str(DATA),
         "FAKE_DPC": str(dpc),
+        "FAKE_QUOTA_BIN": str(BIN / "user_disk_usage.sh"),
     })
-    # The collector checks for project directories under /dpc; keep that on the fake root.
+    # The collector checks for project directories under /dpc and runs the
+    # cluster quota banner script; redirect both to the fake cluster root.
     command = command.replace('-d "/dpc/', '-d "$FAKE_DPC/')
+    command = command.replace("/apps/rc_util/admin_tools/scripts/user_disk_usage.sh", "$FAKE_QUOTA_BIN")
     return subprocess.run(["bash", "-c", command], env=env, cwd=str(home), check=False).returncode
 
 

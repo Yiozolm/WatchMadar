@@ -315,7 +315,7 @@
             <article class="stat-card accent-green">
               <div class="stat-top"><span data-i18n="st.cardAvail">剩余可用配额</span><span class="stat-icon">⌁</span></div>
               <div class="stat-value"><strong id="stPageAvail">—</strong><small id="stPageAvailUnit"> GB</small></div>
-              <div class="stat-foot"><span class="trend up" data-i18n="st.footQuotaCap">配额上限 50 GB</span><span data-i18n="st.footPersonalQuota">个人主目录配额</span></div>
+              <div class="stat-foot"><span class="trend up" id="stPageQuotaCap" data-i18n="st.footQuotaCap">配额上限 50 GB</span><span data-i18n="st.footPersonalQuota">个人主目录配额</span></div>
             </article>
             <article class="stat-card accent-purple">
               <div class="stat-top"><span data-i18n="st.cardTopDir">最大单目录占用</span><span class="stat-icon">▤</span></div>
@@ -369,7 +369,7 @@
               <div id="usersList"></div>
               <div class="panel-foot">
                 <span class="small-muted" data-i18n="st.scanScopeNote">统计范围：一级子目录与隐藏目录 (如 .conda / .cache)</span>
-                <span class="small-muted" data-i18n-html="st.quotaBaseNote">配额基准 <b>50 GB</b></span>
+                <span class="small-muted" id="stQuotaBaseNote" data-i18n-html="st.quotaBaseNote">配额基准 <b>50 GB</b></span>
               </div>
             </article>
           </section>
@@ -383,6 +383,7 @@
                 </div>
                 <span class="small-muted" id="projMount">—</span>
               </div>
+              <div class="project-quota-list" id="projQuotaList" hidden></div>
               <div class="project-storage-grid">
                 <div class="project-fact">
                   <span data-i18n="st.projDirs">我的项目目录</span>
@@ -399,7 +400,7 @@
                 </div>
               </div>
               <div class="panel-foot">
-                <span class="small-muted" data-i18n="st.projNote">单个项目的已用空间无法由普通用户查询：该存储没有用户可用的配额命令，du 也读不到其他成员的目录。</span>
+                <span class="small-muted" id="projNote" data-i18n="st.projNote">单个项目的已用空间无法由普通用户查询：该存储没有用户可用的配额命令，du 也读不到其他成员的目录。</span>
               </div>
             </article>
           </section>

@@ -43,8 +43,8 @@
   "queued_jobs": 12,
   "refresh_seconds": 60,
   "status": "healthy",
-  "storage_total_tb": 0.05,
-  "storage_used_tb": 0.041677,
+  "storage_total_tb": 0.048828,
+  "storage_used_tb": 0.037891,
   "uptime": "—"
  },
  "gpus": [
@@ -2940,90 +2940,91 @@
   ]
  },
  "storage": {
-  "fs_avail_gb": 21990.23,
-  "fs_avail_tb": 21.99,
-  "fs_total_gb": 54975.58,
-  "fs_total_tb": 54.976,
-  "fs_used_gb": 32985.35,
-  "fs_used_tb": 32.985,
-  "home_avail_gb": 8.323294,
+  "du_used_gb": 38.814457,
+  "fs_avail_gb": 20480.0,
+  "fs_avail_tb": 20.0,
+  "fs_total_gb": 51200.0,
+  "fs_total_tb": 50.0,
+  "fs_used_gb": 30720.0,
+  "fs_used_tb": 30.0,
+  "home_avail_gb": 11.2,
   "home_path": "/tmp/madar-fake-cluster/home/100012345",
   "home_quota_gb": 50.0,
-  "home_used_gb": 41.676706,
-  "home_used_tb": 0.041677,
+  "home_used_gb": 38.8,
+  "home_used_tb": 0.037891,
   "mount": "/home",
   "paths": [
    {
     "kind": "subdir",
     "name": ".conda",
     "path": "~/ .conda",
-    "pct": 36.51,
+    "pct": 34.0,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 43.8,
-    "used_gb": 18.253611,
-    "used_mb": 18253.61,
-    "used_tb": 0.018254
+    "used_gb": 17.0,
+    "used_mb": 17408.0,
+    "used_tb": 0.016602
    },
    {
     "kind": "subdir",
     "name": "projects",
     "path": "~/ projects",
-    "pct": 19.33,
+    "pct": 18.0,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 23.2,
-    "used_gb": 9.663676,
-    "used_mb": 9663.68,
-    "used_tb": 0.009664
+    "used_gb": 9.0,
+    "used_mb": 9216.0,
+    "used_tb": 0.008789
    },
    {
     "kind": "subdir",
     "name": ".cache",
     "path": "~/ .cache",
-    "pct": 13.96,
+    "pct": 13.0,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 16.7,
-    "used_gb": 6.979322,
-    "used_mb": 6979.32,
-    "used_tb": 0.006979
+    "used_gb": 6.5,
+    "used_mb": 6656.0,
+    "used_tb": 0.006348
    },
    {
     "kind": "subdir",
     "name": "datasets",
     "path": "~/ datasets",
-    "pct": 8.59,
+    "pct": 8.0,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 10.3,
-    "used_gb": 4.294967,
-    "used_mb": 4294.97,
-    "used_tb": 0.004295
+    "used_gb": 4.0,
+    "used_mb": 4096.0,
+    "used_tb": 0.003906
    },
    {
     "kind": "subdir",
     "name": ".local",
     "path": "~/ .local",
-    "pct": 2.15,
+    "pct": 2.0,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 2.6,
-    "used_gb": 1.073742,
-    "used_mb": 1073.74,
-    "used_tb": 0.001074
+    "used_gb": 1.0,
+    "used_mb": 1024.0,
+    "used_tb": 0.000977
    },
    {
     "kind": "subdir",
     "name": "其他",
     "path": "其他目录与文件",
-    "pct": 2.82,
+    "pct": 2.63,
     "quota_gb": 50.0,
-    "quota_tb": 0.05,
+    "quota_tb": 0.048828,
     "share_pct": 3.4,
-    "used_gb": 1.411388,
-    "used_mb": 1411.39,
-    "used_tb": 0.001411
+    "used_gb": 1.314457,
+    "used_mb": 1346.0,
+    "used_tb": 0.001284
    }
   ],
   "project": {
@@ -3031,68 +3032,91 @@
    "dirs": [
     "/dpc/kuex0095"
    ],
-   "fs_avail_tb": 879.609,
-   "fs_total_tb": 2199.023,
+   "fs_avail_tb": 800.0,
+   "fs_total_tb": 2000.0,
    "fs_used_pct": 60.0,
-   "fs_used_tb": 1319.414,
-   "mount": "/dpc"
+   "fs_used_tb": 1200.0,
+   "mount": "/dpc",
+   "quota_updated_at": "2026-12-08 09:15",
+   "quotas": [
+    {
+     "name": "kuex0095",
+     "over_soft": true,
+     "path": "/dpc/kuex0095",
+     "quota_bytes": 2199023255552,
+     "quota_gb": 2048.0,
+     "quota_label": "2.0T",
+     "quota_tb": 2.0,
+     "soft_quota_bytes": 2089072092774,
+     "soft_quota_label": "1.9T",
+     "soft_quota_tb": 1.9,
+     "updated_at": "2026-12-08 09:15",
+     "used_bytes": 2089072092774,
+     "used_gb": 1945.6,
+     "used_label": "1.9T",
+     "used_pct": 95,
+     "used_tb": 1.9
+    }
+   ]
   },
-  "quota_tb": 0.05,
+  "quota_source": "cluster_quota",
+  "quota_tb": 0.048828,
+  "quota_updated_at": "2026-12-08 09:15",
   "scanning": false,
   "subdirs": [
    {
     "name": ".conda",
     "share_pct": 43.8,
-    "used_gb": 18.253611,
-    "used_mb": 18253.61
+    "used_gb": 17.0,
+    "used_mb": 17408.0
    },
    {
     "name": "projects",
     "share_pct": 23.2,
-    "used_gb": 9.663676,
-    "used_mb": 9663.68
+    "used_gb": 9.0,
+    "used_mb": 9216.0
    },
    {
     "name": ".cache",
     "share_pct": 16.7,
-    "used_gb": 6.979322,
-    "used_mb": 6979.32
+    "used_gb": 6.5,
+    "used_mb": 6656.0
    },
    {
     "name": "datasets",
     "share_pct": 10.3,
-    "used_gb": 4.294967,
-    "used_mb": 4294.97
+    "used_gb": 4.0,
+    "used_mb": 4096.0
    },
    {
     "name": ".local",
     "share_pct": 2.6,
-    "used_gb": 1.073742,
-    "used_mb": 1073.74
+    "used_gb": 1.0,
+    "used_mb": 1024.0
    },
    {
     "name": ".vscode-server",
     "share_pct": 1.9,
-    "used_gb": 0.805306,
-    "used_mb": 805.31
+    "used_gb": 0.75,
+    "used_mb": 768.0
    },
    {
     "name": "outputs",
     "share_pct": 1.3,
-    "used_gb": 0.536871,
-    "used_mb": 536.87
+    "used_gb": 0.5,
+    "used_mb": 512.0
    },
    {
     "name": "notebooks",
     "share_pct": 0.2,
-    "used_gb": 0.067109,
-    "used_mb": 67.11
+    "used_gb": 0.0625,
+    "used_mb": 64.0
    },
    {
     "name": "scripts",
     "share_pct": 0.0,
-    "used_gb": 0.002097,
-    "used_mb": 2.1
+    "used_gb": 0.001953,
+    "used_mb": 2.0
    },
    {
     "name": ".bashrc",
@@ -3101,14 +3125,15 @@
     "used_mb": 0.0
    }
   ],
-  "used_tb": 0.041677,
+  "timed_out_dirs": [],
+  "used_tb": 0.037891,
   "user": "100012345",
   "users": [
    {
     "files": 0,
-    "quota_tb": 0.05,
-    "used_gb": 0.0,
-    "used_tb": 0.0,
+    "quota_tb": 0.048828,
+    "used_gb": 38.8,
+    "used_tb": 0.037891,
     "user": "100012345"
    }
   ]

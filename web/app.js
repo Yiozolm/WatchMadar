@@ -369,9 +369,13 @@ function localizeBackendText(value) {
     "Available (已预排期)": "Available (Planned)",
     "其他目录与文件": "Other directories & files",
     "其他": "Others",
+    "未完成扫描与其他": "Unscanned & others",
     "无法连接到采集服务": "Cannot connect to collector service",
   };
   if (exactMap[str]) return exactMap[str];
+  if (str.startsWith("未完成扫描与其他 (")) {
+    return str.replace("未完成扫描与其他 (", "Unscanned & others (");
+  }
   if (str.startsWith("受限分区 (")) {
     return str.replace("受限分区 (", "Restricted Partition (");
   }
@@ -618,18 +622,40 @@ const HOME_QUOTA_GB = 50;
 
 function formatSizeParts(gb) {
   const val = Number(gb) || 0;
-  if (val >= 1000) return { number: (val / 1000).toFixed(2), unit: "TB" };
+  if (val >= 1024) return { number: (val / 1024).toFixed(2), unit: "TB" };
   if (val >= 1) return { number: val.toFixed(1), unit: "GB" };
-  const mb = Math.max(val * 1000, 0);
+  const mb = Math.max(val * 1024, 0);
   if (mb >= 10) return { number: mb.toFixed(0), unit: "MB" };
   if (mb >= 0.1) return { number: mb.toFixed(1), unit: "MB" };
-  if (val > 0) return { number: Math.max(val * 1e6, 1).toFixed(0), unit: "KB" };
+  if (val > 0) return { number: Math.max(val * 1024 * 1024, 1).toFixed(0), unit: "KB" };
   return { number: "0", unit: "MB" };
 }
 
 function formatSizeText(gb) {
   const { number, unit } = formatSizeParts(gb);
   return `${number} ${unit}`;
+}
+
+function formatQuotaGbNumber(gb) {
+  const val = Number(gb) || HOME_QUOTA_GB;
+  return Number.isInteger(val) ? String(val) : val.toFixed(1);
+}
+
+function formatQuotaLabel(label, fallbackGb = 0) {
+  const text = String(label || "").trim();
+  const match = text.match(/^([0-9.]+)\s*([KMGTP])(?:i?B?)?$/i);
+  if (match) {
+    const unit = match[2].toUpperCase();
+    return `${match[1]} ${unit}B`;
+  }
+  return formatSizeText(fallbackGb);
+}
+
+function shortQuotaStamp(stamp) {
+  const text = String(stamp || "").trim();
+  if (!text) return "";
+  const parts = text.split(/\s+/);
+  return parts.length >= 2 ? parts[1].slice(0, 5) : text;
 }
 
 function buildOverallDonutGradient(usedGb, quotaGb = HOME_QUOTA_GB) {
@@ -649,7 +675,7 @@ function buildSubdirPieGradient(items, quotaGb = HOME_QUOTA_GB, totalUsedGb = 0)
   let cursor = 0;
   const stops = [];
   items.forEach((item, idx) => {
-    const usedGb = Number(item.used_gb ?? (item.used_mb ? item.used_mb / 1000 : 0)) || 0;
+    const usedGb = Number(item.used_gb ?? (item.used_mb ? item.used_mb / 1024 : 0)) || 0;
     const rawPct = (usedGb / capGb) * 100;
     if (rawPct <= 0) return;
     const start = cursor;
@@ -758,11 +784,11 @@ function renderGlobalChrome() {
 
   const totalGpus = Number(cluster.gpu_total) || gpus.length || 0;
   const maintCount = Number(cluster.gpu_maintenance) || 0;
-  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1000;
+  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1024;
   const quotaGb = storage.home_quota_gb || HOME_QUOTA_GB;
   const usedQuotaPct = Math.min((homeUsedGb / quotaGb) * 100, 100);
   const subdirs = storage.subdirs || [];
-  const isInitialScan = Boolean(storage.scanning && homeUsedGb === 0 && !subdirs.length);
+  const isInitialScan = Boolean(storage.scanning && storage.quota_source !== "cluster_quota" && homeUsedGb === 0 && !subdirs.length);
   const myPrio = state.data.priority?.summary?.my_current_priority || 0;
 
   $("#gpuNavCount").textContent = totalGpus;
@@ -998,12 +1024,15 @@ function renderStatsAndOverview() {
   }
 
   // Overview Storage Panel
-  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1000;
+  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1024;
   const quotaGb = storage.home_quota_gb || HOME_QUOTA_GB;
+  const quotaGbText = formatQuotaGbNumber(quotaGb);
   const availGb = Math.max(quotaGb - homeUsedGb, 0);
   const usedQuotaPct = Math.min((homeUsedGb / quotaGb) * 100, 100);
   const subdirs = storage.subdirs || [];
-  const isInitialScan = Boolean(storage.scanning && homeUsedGb === 0 && !subdirs.length);
+  const hasClusterQuota = storage.quota_source === "cluster_quota";
+  const quotaStamp = shortQuotaStamp(storage.quota_updated_at);
+  const isInitialScan = Boolean(storage.scanning && !hasClusterQuota && homeUsedGb === 0 && !subdirs.length);
   const homeSize = formatSizeParts(homeUsedGb);
 
   $("#storageNavCount").textContent = isInitialScan ? "…" : `${Math.round(usedQuotaPct)}%`;
@@ -1011,39 +1040,54 @@ function renderStatsAndOverview() {
   $("#storageUnit").textContent = isInitialScan ? "" : ` ${homeSize.unit}`;
   $("#storagePercent").textContent = homePath;
   $("#storageQuotaFoot").textContent = isEn()
-    ? `${formatSizeText(availGb)} free / ${quotaGb} GB →`
-    : `剩余 ${formatSizeText(availGb)} / ${quotaGb} GB →`;
+    ? `${formatSizeText(availGb)} free / ${quotaGbText} GB →`
+    : `剩余 ${formatSizeText(availGb)} / ${quotaGbText} GB →`;
   $("#storageTrack").style.width = `${Math.max(usedQuotaPct, homeUsedGb > 0 ? 2 : 0)}%`;
   $("#storageTrack").style.background = usedQuotaPct >= 85 ? "var(--danger)" : usedQuotaPct >= 65 ? "var(--orange)" : "var(--green)";
 
   $("#storageDonut").style.background = buildOverallDonutGradient(homeUsedGb, quotaGb);
   $("#storageDonutValue").textContent = isInitialScan ? "…" : `${usedQuotaPct.toFixed(1)}%`;
-  $("#storageDonutLabel").textContent = isEn() ? `of ${quotaGb} GB` : `共 ${quotaGb} GB`;
+  $("#storageDonutLabel").textContent = isEn() ? `of ${quotaGbText} GB` : `共 ${quotaGbText} GB`;
   $("#storageUsed2").textContent = isInitialScan ? t("扫描中", "Scanning") : homeSize.number;
   $("#storageUnit2").textContent = isInitialScan ? "" : homeSize.unit;
   $("#storageTotal2").innerHTML = isEn()
-    ? `Available <b>${escapeHtml(formatSizeText(availGb))}</b> / Total <b>${quotaGb} GB</b>`
-    : `剩余可用 <b>${escapeHtml(formatSizeText(availGb))}</b> / 共 <b>${quotaGb} GB</b>`;
+    ? `Available <b>${escapeHtml(formatSizeText(availGb))}</b> / Total <b>${quotaGbText} GB</b>`
+    : `剩余可用 <b>${escapeHtml(formatSizeText(availGb))}</b> / 共 <b>${quotaGbText} GB</b>`;
+  const homeQuotaSuffix = hasClusterQuota
+    ? quotaStamp
+      ? isEn()
+        ? ` · Quota ${escapeHtml(quotaStamp)}`
+        : ` · 集群配额 ${escapeHtml(quotaStamp)}`
+      : isEn()
+        ? " · Cluster quota"
+        : " · 集群配额"
+    : "";
   $("#storageHomeFoot").innerHTML = isEn()
-    ? `Home <b>${escapeHtml(homePath)}</b>`
-    : `主目录 <b>${escapeHtml(homePath)}</b>`;
-  setHomeHealth($("#storageHealthState"), usedQuotaPct, storage.scanning, t("<i></i>用户目录状态正常", "<i></i>Home directory healthy"));
+    ? `Home <b>${escapeHtml(homePath)}</b>${homeQuotaSuffix}`
+    : `主目录 <b>${escapeHtml(homePath)}</b>${homeQuotaSuffix}`;
+  setHomeHealth(
+    $("#storageHealthState"),
+    usedQuotaPct,
+    storage.scanning,
+    t("<i></i>用户目录状态正常", "<i></i>Home directory healthy"),
+    hasClusterQuota
+  );
 
   $("#ovStorageQuotaRatio").textContent = isInitialScan
     ? isEn()
-      ? `Scanning / ${quotaGb} GB`
-      : `正在统计 / ${quotaGb} GB`
-    : `${formatSizeText(homeUsedGb)} / ${quotaGb} GB (${usedQuotaPct.toFixed(1)}%)`;
+      ? `Scanning / ${quotaGbText} GB`
+      : `正在统计 / ${quotaGbText} GB`
+    : `${formatSizeText(homeUsedGb)} / ${quotaGbText} GB (${usedQuotaPct.toFixed(1)}%)`;
   const quotaFill = $("#ovStorageQuotaFill");
   quotaFill.style.width = `${Math.max(usedQuotaPct, homeUsedGb > 0 ? 2 : 0)}%`;
   quotaFill.classList.toggle("warn", usedQuotaPct >= 75);
 
   $("#ovStorageAvail").textContent = isInitialScan ? t("计算中…", "Calculating…") : formatSizeText(availGb);
-  $("#ovStorageAvailSub").textContent = isEn() ? `Personal quota limit ${quotaGb} GB` : `个人配额上限 ${quotaGb} GB`;
+  $("#ovStorageAvailSub").textContent = isEn() ? `Personal quota limit ${quotaGbText} GB` : `个人配额上限 ${quotaGbText} GB`;
 
   if (subdirs.length > 0) {
     const topDir = subdirs[0];
-    const topSize = formatSizeText(topDir.used_gb ?? topDir.used_mb / 1000);
+    const topSize = formatSizeText(topDir.used_gb ?? topDir.used_mb / 1024);
     const topName = localizeBackendText(topDir.name);
     $("#ovStorageTopDir").textContent = `${topName} (${topSize})`;
     $("#ovStorageTopDirSub").textContent = isEn()
@@ -1263,7 +1307,7 @@ function renderGpusPage() {
 const HOME_WARN_PCT = 80;
 const HOME_FULL_PCT = 95;
 
-function setHomeHealth(el, usedPct, scanning, okHtml) {
+function setHomeHealth(el, usedPct, scanning, okHtml, hasClusterQuota = false) {
   const level = usedPct >= HOME_FULL_PCT ? "full" : usedPct >= HOME_WARN_PCT ? "warn" : "";
   el.classList.toggle("full", level === "full");
   el.classList.toggle("warn", level === "warn");
@@ -1278,15 +1322,19 @@ function setHomeHealth(el, usedPct, scanning, okHtml) {
       `<i></i>主目录已用 ${pctText}%，配额不可扩容，写满后将无法提交作业`,
       `<i></i>Home is ${pctText}% full. The quota cannot be raised, and jobs cannot be submitted once it fills up`
     );
+  } else if (scanning) {
+    el.innerHTML = hasClusterQuota
+      ? t("<i></i>已同步集群配额 · 后台统计子目录中…", "<i></i>Cluster quota synced · scanning subdirs…")
+      : t("<i></i>后台统计目录中…", "<i></i>Scanning directories in background…");
   } else {
-    el.innerHTML = scanning ? t("<i></i>后台统计目录中…", "<i></i>Scanning directories in background…") : okHtml;
+    el.innerHTML = okHtml;
   }
 }
 
-// Sizes on the shared project file system are in the petabyte range.
+// Sizes on the shared project file system are in the petabyte range (IEC 1024-based).
 function formatTbText(tb) {
   const val = Number(tb) || 0;
-  return val >= 1000 ? `${(val / 1000).toFixed(2)} PB` : `${val.toFixed(val >= 10 ? 0 : 1)} TB`;
+  return val >= 1024 ? `${(val / 1024).toFixed(2)} PB` : `${val.toFixed(val >= 10 ? 0 : 1)} TB`;
 }
 
 function renderProjectStorage(project) {
@@ -1294,14 +1342,73 @@ function renderProjectStorage(project) {
   section.hidden = !project;
   if (!project) return;
   const dirs = project.dirs || [];
-  $("#projMount").textContent = t(`挂载点 ${project.mount}`, `Mount ${project.mount}`);
+  const quotas = project.quotas || [];
+  const stamp = shortQuotaStamp(project.quota_updated_at);
+  $("#projMount").textContent = stamp
+    ? t(`挂载点 ${project.mount} · 配额同步 ${stamp}`, `Mount ${project.mount} · Synced ${stamp}`)
+    : t(`挂载点 ${project.mount}`, `Mount ${project.mount}`);
+
+  const quotaListEl = $("#projQuotaList");
+  if (quotaListEl) {
+    quotaListEl.hidden = quotas.length === 0;
+    if (quotas.length > 0) {
+      quotaListEl.innerHTML = quotas
+        .map((q) => {
+          const pct = Math.min(Math.max(Number(q.used_pct) || 0, 0), 100);
+          const level = pct >= 95 || q.over_soft ? "full" : pct >= 75 ? "warn" : "";
+          const usedText = formatQuotaLabel(q.used_label, q.used_gb);
+          const limitText = formatQuotaLabel(q.quota_label, q.quota_gb);
+          const softBadge = q.over_soft
+            ? `<span class="project-soft-badge">${escapeHtml(
+                t(
+                  `超软配额 ${formatQuotaLabel(q.soft_quota_label)}`,
+                  `Over soft ${formatQuotaLabel(q.soft_quota_label)}`
+                )
+              )}</span>`
+            : "";
+          return `<div class="project-quota-card ${level}">
+            <div class="project-quota-head">
+              <div class="project-quota-name">
+                <strong>${escapeHtml(q.name)}</strong>
+                <code>${escapeHtml(q.path || `${project.mount}/${q.name}`)}</code>
+                ${softBadge}
+              </div>
+              <div class="project-quota-meta">
+                <span>${escapeHtml(usedText)} / ${escapeHtml(limitText)}</span>
+                <strong class="project-quota-pct ${level}">${pct}%</strong>
+              </div>
+            </div>
+            <div class="project-bar"><i class="${level}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></i></div>
+          </div>`;
+        })
+        .join("");
+    } else {
+      quotaListEl.innerHTML = "";
+    }
+  }
+
   $("#projDirs").innerHTML = dirs.length
     ? dirs.map((dir) => `<code>${escapeHtml(dir)}</code>`).join("")
     : escapeHtml(t("你的账户下没有项目目录", "None of your accounts has a project directory"));
   $("#projQuota").textContent = formatTbText(project.default_quota_tb);
   const pct = Math.min(Math.max(Number(project.fs_used_pct) || 0, 0), 100);
-  $("#projFsUsage").textContent = `${formatTbText(project.fs_used_tb)} / ${formatTbText(project.fs_total_tb)} · ${pct.toFixed(1)}%`;
+  $("#projFsUsage").textContent = project.fs_total_tb
+    ? `${formatTbText(project.fs_used_tb)} / ${formatTbText(project.fs_total_tb)} · ${pct.toFixed(1)}%`
+    : "—";
   $("#projFsBar").style.width = `${pct}%`;
+
+  const noteEl = $("#projNote");
+  if (noteEl) {
+    noteEl.textContent = quotas.length > 0
+      ? t(
+          "各项目配额来自集群 OceanStor 配额监控（约每 5 分钟同步一次）；右侧底层文件系统统计为整个 /dpc 池总计。",
+          "Per-project usage comes from the cluster OceanStor quota monitor (~5 min refresh); the volume bar reflects the entire /dpc pool."
+        )
+      : t(
+          "单个项目的已用空间无法由普通用户查询：该存储没有用户可用的配额命令，du 也读不到其他成员的目录。",
+          I18N_EN["st.projNote"]
+        );
+  }
 }
 
 function renderStoragePage() {
@@ -1331,6 +1438,7 @@ function renderStoragePage() {
     $("#storageDetailTotal").textContent = t("总容量 50 GB", "Total capacity 50 GB");
     $("#storageDetailHealth").innerHTML = `<i></i>${disconnText}`;
     $("#storageDetailFoot").innerHTML = t("主目录 <b>—</b>", "Home <b>—</b>");
+    $("#subdirsScanNote")?.classList.remove("warn");
     $("#storagePaths").innerHTML = `<div class="empty-state">${t("未连接服务器，暂无目录空间数据", "Disconnected from server. No directory storage data available.")}</div>`;
     $("#usersList").innerHTML = `<div class="empty-state">${t("未连接服务器，暂无主目录明细", "Disconnected from server. No home directory breakdown available.")}</div>`;
     return;
@@ -1338,14 +1446,18 @@ function renderStoragePage() {
 
   const sshUser = storage.user || "";
   const homePath = storage.home_path || (sshUser ? `/home/${sshUser}` : "~");
-  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1000;
+  const homeUsedGb = storage.home_used_gb ?? storage.used_tb * 1024;
   const quotaGb = storage.home_quota_gb || HOME_QUOTA_GB;
+  const quotaGbText = formatQuotaGbNumber(quotaGb);
   const availGb = Math.max(quotaGb - homeUsedGb, 0);
   const usedQuotaPct = Math.min((homeUsedGb / quotaGb) * 100, 100);
   const subdirs = storage.subdirs || [];
   const paths = storage.paths || [];
+  const timedOutDirs = storage.timed_out_dirs || [];
+  const hasClusterQuota = storage.quota_source === "cluster_quota";
+  const quotaStamp = shortQuotaStamp(storage.quota_updated_at);
   const pieItems = paths.length ? paths : subdirs;
-  const isInitialScan = Boolean(storage.scanning && homeUsedGb === 0 && !subdirs.length);
+  const isInitialScan = Boolean(storage.scanning && !hasClusterQuota && homeUsedGb === 0 && !subdirs.length);
 
   const usedParts = formatSizeParts(homeUsedGb);
   const availParts = formatSizeParts(availGb);
@@ -1353,15 +1465,21 @@ function renderStoragePage() {
   $("#stPageUsed").textContent = isInitialScan ? t("扫描中", "Scanning") : usedParts.number;
   $("#stPageUsedUnit").textContent = isInitialScan ? "" : ` ${usedParts.unit}`;
   $("#stPageUsedPct").textContent = isEn()
-    ? `${usedQuotaPct.toFixed(1)}% of ${quotaGb} GB quota`
-    : `占 ${quotaGb} GB 配额的 ${usedQuotaPct.toFixed(1)}%`;
+    ? `${usedQuotaPct.toFixed(1)}% of ${quotaGbText} GB quota`
+    : `占 ${quotaGbText} GB 配额的 ${usedQuotaPct.toFixed(1)}%`;
 
   $("#stPageAvail").textContent = isInitialScan ? "…" : availParts.number;
   $("#stPageAvailUnit").textContent = isInitialScan ? "" : ` ${availParts.unit}`;
+  if ($("#stPageQuotaCap")) {
+    $("#stPageQuotaCap").textContent = isEn() ? `Quota limit ${quotaGbText} GB` : `配额上限 ${quotaGbText} GB`;
+  }
+  if ($("#stQuotaBaseNote")) {
+    $("#stQuotaBaseNote").innerHTML = isEn() ? `Quota baseline <b>${quotaGbText} GB</b>` : `配额基准 <b>${quotaGbText} GB</b>`;
+  }
 
   if (subdirs.length > 0) {
     const top = subdirs[0];
-    const topParts = formatSizeParts(top.used_gb ?? top.used_mb / 1000);
+    const topParts = formatSizeParts(top.used_gb ?? top.used_mb / 1024);
     $("#stPageTopSize").textContent = topParts.number;
     $("#stPageTopUnit").textContent = ` ${topParts.unit}`;
     $("#stPageTopName").textContent = isEn() ? `Dir: ${localizeBackendText(top.name)}` : `目录: ${top.name}`;
@@ -1379,16 +1497,44 @@ function renderStoragePage() {
 
   $("#storageDetailDonut").style.background = buildSubdirPieGradient(pieItems, quotaGb, homeUsedGb);
   $("#storageDetailDonutValue").textContent = isInitialScan ? "…" : `${usedQuotaPct.toFixed(1)}%`;
-  $("#storageDetailDonutLabel").textContent = isEn() ? `of ${quotaGb} GB` : `共 ${quotaGb} GB`;
+  $("#storageDetailDonutLabel").textContent = isEn() ? `of ${quotaGbText} GB` : `共 ${quotaGbText} GB`;
   $("#storageDetailUsed").textContent = isInitialScan ? t("扫描中", "Scanning") : usedParts.number;
   $("#storageDetailUnit").textContent = isInitialScan ? "" : usedParts.unit;
   $("#storageDetailTotal").innerHTML = isEn()
-    ? `Available <b>${escapeHtml(formatSizeText(availGb))}</b> / Total <b>${quotaGb} GB</b>`
-    : `剩余可用 <b>${escapeHtml(formatSizeText(availGb))}</b> / 共 <b>${quotaGb} GB</b>`;
+    ? `Available <b>${escapeHtml(formatSizeText(availGb))}</b> / Total <b>${quotaGbText} GB</b>`
+    : `剩余可用 <b>${escapeHtml(formatSizeText(availGb))}</b> / 共 <b>${quotaGbText} GB</b>`;
+  const detailQuotaSuffix = hasClusterQuota
+    ? quotaStamp
+      ? isEn()
+        ? ` · Quota ${escapeHtml(quotaStamp)}`
+        : ` · 集群配额 ${escapeHtml(quotaStamp)}`
+      : isEn()
+        ? " · Cluster quota"
+        : " · 集群配额"
+    : "";
   $("#storageDetailFoot").innerHTML = isEn()
-    ? `Home <b>${escapeHtml(homePath)}</b>`
-    : `主目录 <b>${escapeHtml(homePath)}</b>`;
-  setHomeHealth($("#storageDetailHealth"), usedQuotaPct, storage.scanning, t("<i></i>各子目录空间统计完成", "<i></i>Subdirectory scan complete"));
+    ? `Home <b>${escapeHtml(homePath)}</b>${detailQuotaSuffix}`
+    : `主目录 <b>${escapeHtml(homePath)}</b>${detailQuotaSuffix}`;
+  setHomeHealth(
+    $("#storageDetailHealth"),
+    usedQuotaPct,
+    storage.scanning,
+    t("<i></i>各子目录空间统计完成", "<i></i>Subdirectory scan complete"),
+    hasClusterQuota
+  );
+
+  const scanNoteEl = $("#subdirsScanNote");
+  if (scanNoteEl) {
+    scanNoteEl.classList.toggle("warn", timedOutDirs.length > 0);
+    if (timedOutDirs.length > 0) {
+      const names = timedOutDirs.slice(0, 2).join(", ") + (timedOutDirs.length > 2 ? "…" : "");
+      scanNoteEl.textContent = isEn() ? `⚠ Timed out: ${names}` : `⚠ 扫描超时未计入明细: ${names}`;
+    } else if (storage.scanning) {
+      scanNoteEl.textContent = t("后台扫描子目录中…", "Scanning subdirectories…");
+    } else {
+      scanNoteEl.textContent = t("按实际占用大小排序", "Sorted by actual size");
+    }
+  }
 
   if (!paths.length) {
     const emptyMsg = storage.scanning
@@ -1398,13 +1544,13 @@ function renderStoragePage() {
   } else {
     $("#storagePaths").innerHTML = paths
       .map((item, idx) => {
-        const usedGb = item.used_gb ?? item.used_tb * 1000;
+        const usedGb = item.used_gb ?? item.used_tb * 1024;
         const pct = Number(item.pct ?? (usedGb / quotaGb) * 100);
         const color = PIE_COLORS[idx % PIE_COLORS.length];
         const pathLabel = localizeBackendText(item.path);
         const titleText = isEn()
-          ? `${pathLabel}: ${formatSizeText(usedGb)} (${pct.toFixed(1)}% of ${quotaGb}GB quota)`
-          : `${item.path}: ${formatSizeText(usedGb)} (占 ${quotaGb}GB 配额的 ${pct.toFixed(1)}%)`;
+          ? `${pathLabel}: ${formatSizeText(usedGb)} (${pct.toFixed(1)}% of ${quotaGbText}GB quota)`
+          : `${item.path}: ${formatSizeText(usedGb)} (占 ${quotaGbText}GB 配额的 ${pct.toFixed(1)}%)`;
         return `<div class="path-row" title="${escapeHtml(titleText)}">
           <span class="path-name"><i class="path-dot" style="background:${color}"></i>${escapeHtml(pathLabel)}</span>
           <div class="path-track"><span style="width:${Math.max(pct, usedGb > 0 ? 2 : 0)}%;background:${color}"></span></div>
@@ -1425,7 +1571,7 @@ function renderStoragePage() {
   $("#usersList").innerHTML = subdirs
     .map((item, index) => {
       const icon = item.name.startsWith(".") ? "⚙" : item.name.startsWith("~") || item.name === "其他" ? "📄" : "📁";
-      const usedGb = item.used_gb ?? item.used_mb / 1000;
+      const usedGb = item.used_gb ?? item.used_mb / 1024;
       const sizeLabel = formatSizeText(usedGb);
       const quotaPct = Math.min((usedGb / quotaGb) * 100, 100).toFixed(1);
       const color = PIE_COLORS[index % PIE_COLORS.length];

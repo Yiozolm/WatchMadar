@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core"))
 
-from watchmadar import remote, slurm, storage  # noqa: E402
+from watchmadar import collector, remote, slurm, storage  # noqa: E402
 
 DATA = ROOT / "tests" / "fake_cluster" / "data"
 
@@ -130,30 +130,115 @@ class StorageTest(unittest.TestCase):
     def test_df_line(self):
         parsed = storage.parse_df_line(fixture("df_dpc.txt"), "/dpc")
         self.assertEqual(parsed["mount"], "/dpc")
+        self.assertEqual(parsed["quota_tb"], 2000.0)
+        self.assertEqual(parsed["used_tb"], 1200.0)
         self.assertIsNone(storage.parse_df_line("too short", "/x"))
 
+    def test_parse_iec_size_bytes(self):
+        self.assertEqual(storage.parse_iec_size_bytes("50.0G"), 50 * storage.GIB)
+        self.assertEqual(storage.parse_iec_size_bytes("2.0T"), 2 * storage.TIB)
+        self.assertEqual(storage.parse_iec_size_bytes("512M"), 512 * storage.MIB)
+        self.assertEqual(storage.parse_iec_size_bytes("0"), 0)
+        self.assertIsNone(storage.parse_iec_size_bytes("?"))
+
+    def test_parse_disk_usage_banner(self):
+        sample = (
+            "\x1b[31mHPC Project: kuex0095 disk usage:\x1b[0m  [████████████████████] 99% (2.0T out of 2.0T) [over soft: 1.9T] at 2026-12-14 14:57\n"
+            "HPC Project: teach0030 disk usage: [█████               ] 22% (452.6G out of 2.0T) at 2026-12-14 14:57\n"
+            "User Home disk usage:              [████████████        ] 58% (29.2G out of 50.0G) at 2026-12-14 14:57\n"
+            'To check your active usage of Home please use the command "du -hsx $HOME"\n'
+        )
+        parsed = storage.parse_disk_usage_banner(sample)
+        self.assertEqual(parsed["updated_at"], "2026-12-14 14:57")
+        self.assertEqual(parsed["home"]["used_gb"], 29.2)
+        self.assertEqual(parsed["home"]["quota_gb"], 50.0)
+        self.assertEqual(parsed["home"]["used_pct"], 58)
+        self.assertEqual([p["name"] for p in parsed["projects"]], ["kuex0095", "teach0030"])
+        kuex, teach = parsed["projects"]
+        self.assertEqual(kuex["used_pct"], 99)
+        self.assertTrue(kuex["over_soft"])
+        self.assertEqual(kuex["soft_quota_label"], "1.9T")
+        self.assertEqual(teach["used_pct"], 22)
+        self.assertFalse(teach["over_soft"])
+        self.assertAlmostEqual(teach["used_gb"], 452.6, places=2)
+
+    def test_parse_disk_usage_banner_empty(self):
+        self.assertEqual(storage.parse_disk_usage_banner(""), {"home": None, "projects": [], "updated_at": ""})
+
     def test_more_than_six_subdirs_fold_into_other(self):
-        subdirs = [{"name": f"d{i}", "used_gb": 10 - i, "used_mb": (10 - i) * 1000, "share_pct": 10.0} for i in range(8)]
+        subdirs = [{"name": f"d{i}", "used_gb": 10 - i, "used_mb": (10 - i) * 1024, "share_pct": 10.0} for i in range(8)]
         paths = storage.build_user_paths(60.0, subdirs)
         self.assertEqual(len(paths), 6)
         self.assertEqual(paths[-1]["name"], "其他")
+
+    def test_timed_out_dir_surfaces_in_unaccounted_slice(self):
+        subdirs = [{"name": "agentx_h200", "used_gb": 9.5, "used_mb": 9728.0, "share_pct": 32.5}]
+        paths = storage.build_user_paths(29.2, subdirs, quota_gb=50.0, timed_out_dirs=["screening_sets_test"])
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(paths[-1]["name"], "未完成扫描与其他")
+        self.assertIn("screening_sets_test", paths[-1]["path"])
+        self.assertAlmostEqual(paths[-1]["used_gb"], 19.7, places=2)
+
+    def test_collector_du_parses_timeouts_and_prefers_cluster_quota(self):
+        saved_du = dict(collector._DU_CACHE)
+        saved_quota = dict(collector._QUOTA_CACHE)
+        try:
+            collector._DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False})
+            collector._QUOTA_CACHE.update({"at": 0.0, "home": None, "projects": [], "updated_at": ""})
+            collector._parse_and_store_du(
+                "HOME_PATH|/home/u\nHOME_DIRS|\n10485760\t/home/u/agentx_h200\nTIMEOUT\t/home/u/screening_sets_test\n"
+            )
+            self.assertEqual(collector._DU_CACHE["timed_out_dirs"], ["screening_sets_test"])
+            self.assertAlmostEqual(collector._DU_CACHE["subdirs"][0]["used_gb"], 10.0, places=3)
+
+            # Without cluster quota, falls back to du sum.
+            base = {"user": "u", "home_path": "/home/u", "mount": "/home"}
+            st_du = collector._build_storage_with_du(base)
+            self.assertEqual(st_du["quota_source"], "du")
+            self.assertAlmostEqual(st_du["home_used_gb"], 10.0, places=3)
+
+            # With cluster quota, authoritative total overrides incomplete du sum.
+            collector._store_quota_banner(
+                "User Home disk usage: [████████████        ] 58% (29.2G out of 50.0G) at 2026-12-14 14:57\n"
+            )
+            st_q = collector._build_storage_with_du(base)
+            self.assertEqual(st_q["quota_source"], "cluster_quota")
+            self.assertAlmostEqual(st_q["home_used_gb"], 29.2, places=3)
+            self.assertAlmostEqual(st_q["du_used_gb"], 10.0, places=3)
+            self.assertEqual(st_q["timed_out_dirs"], ["screening_sets_test"])
+            self.assertEqual(st_q["users"][0]["used_gb"], st_q["home_used_gb"])
+        finally:
+            collector._DU_CACHE.update(saved_du)
+            collector._QUOTA_CACHE.update(saved_quota)
 
 
 class RemoteCommandTest(unittest.TestCase):
     def test_static_and_storage_queries_are_optional(self):
         lean = remote.build_probe_command(need_static=False, need_init_fs=False)
+        quota_only = remote.build_probe_command(need_static=False, need_init_fs=False, need_quota=True)
         full = remote.build_probe_command(need_static=True, need_init_fs=True)
         self.assertNotIn("show partition", lean)
         self.assertNotIn("__MADAR_STORAGE__", lean)
+        self.assertNotIn("__MADAR_QUOTA__", lean)
+        self.assertNotIn("__MADAR_STORAGE__", quota_only)
+        self.assertIn("__MADAR_QUOTA__", quota_only)
         self.assertIn("show partition", full)
         self.assertIn("__MADAR_STORAGE__", full)
+        self.assertIn("__MADAR_QUOTA__", full)
         self.assertTrue(full.endswith("; true"))
 
+    def test_du_command_bounds_concurrency_and_marks_timeouts(self):
+        self.assertNotIn("&)", remote.DU_COMMAND)
+        self.assertIn(") &", remote.DU_COMMAND)
+        self.assertIn("TIMEOUT", remote.DU_COMMAND)
+        self.assertIn("wait;", remote.DU_COMMAND)
+
     def test_split_sections(self):
-        raw = "noise\n__MADAR_NODES__\nNodeName=a\n__MADAR_QOS__\nnormal|0|||\n\n"
+        raw = "noise\n__MADAR_NODES__\nNodeName=a\n__MADAR_QOS__\nnormal|0|||\n\n__MADAR_QUOTA__\nUser Home disk usage: [] 10% (5.0G out of 50.0G)\n"
         sections = remote.split_sections(raw)
         self.assertEqual(sections["nodes"], ["NodeName=a"])
         self.assertEqual(sections["qos"], ["normal|0|||", ""])
+        self.assertEqual(sections["quota"], ["User Home disk usage: [] 10% (5.0G out of 50.0G)"])
         self.assertEqual(sections["queue"], [])
 
 

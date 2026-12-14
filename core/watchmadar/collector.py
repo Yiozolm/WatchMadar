@@ -37,12 +37,17 @@ from .slurm import (
 )
 from .ssh import clean_login_name, run_remote
 from .storage import (
+    GIB,
+    KIB,
+    MIB,
     PROJECT_FS_MOUNT,
+    TIB,
     USER_HOME_QUOTA_GB,
     USER_HOME_QUOTA_TB,
     build_project_storage,
     build_user_paths,
     parse_df_line,
+    parse_disk_usage_banner,
 )
 
 _CACHE_LOCK = threading.Lock()
@@ -103,8 +108,11 @@ def disconnected_payload(error: str = "") -> dict:
 
 
 _DU_LOCK = threading.Lock()
-_INIT_FS_CACHE: dict = {"initialized": False, "user": "", "home_path": "~", "df_home": None, "project": None}
-_DU_CACHE: dict = {"at": 0.0, "home_kb": 0, "subdirs": [], "scanning": False}
+_QUOTA_LOCK = threading.Lock()
+_QUOTA_TTL = 300.0  # OceanStor exporter refreshes every 5 minutes
+_INIT_FS_CACHE: dict = {"initialized": False, "user": "", "home_path": "~", "df_home": None, "df_project": None, "project_dirs": [], "project": None}
+_DU_CACHE: dict = {"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False}
+_QUOTA_CACHE: dict = {"at": 0.0, "home": None, "projects": [], "updated_at": ""}
 _DU_REFRESH_SECONDS = 1800  # 30 minutes
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
 
@@ -127,59 +135,116 @@ def _parse_and_store_du(raw: str, fallback_home: str = "~") -> None:
             home_path = value.strip() or home_path
 
     raw_subdirs: list[tuple[str, int]] = []
+    timed_out_dirs: list[str] = []
     norm_home = home_path.rstrip("/")
     for dline in du_lines:
         parts = dline.split(None, 1)
         if len(parts) < 2:
             continue
-        kb = to_int(parts[0])
         dpath = parts[1].strip().rstrip("/")
-        if dpath.startswith(norm_home + "/"):
-            rel_name = dpath[len(norm_home) + 1 :]
-            if rel_name and "/" not in rel_name:
-                raw_subdirs.append((rel_name, kb))
+        if not dpath.startswith(norm_home + "/"):
+            continue
+        rel_name = dpath[len(norm_home) + 1 :]
+        if not rel_name or "/" in rel_name:
+            continue
+        if parts[0] == "TIMEOUT":
+            timed_out_dirs.append(rel_name)
+            continue
+        kb = to_int(parts[0])
+        raw_subdirs.append((rel_name, kb))
 
     raw_subdirs.sort(key=lambda item: item[1], reverse=True)
     home_kb = sum(kb for _, kb in raw_subdirs)
 
     subdirs = []
     for name, kb in raw_subdirs[:10]:
-        used_bytes = kb * 1024
+        used_bytes = kb * KIB
         share = round(kb / home_kb * 100, 1) if home_kb > 0 else 0.0
         subdirs.append({
             "name": name,
-            "used_gb": round(used_bytes / 1e9, 6),
-            "used_mb": round(used_bytes / 1e6, 2),
+            "used_gb": round(used_bytes / GIB, 6),
+            "used_mb": round(used_bytes / MIB, 2),
             "share_pct": min(share, 100.0),
         })
 
+    timed_out_sorted = sorted(set(timed_out_dirs))
     with _DU_LOCK:
         _DU_CACHE.update({
             "at": time.monotonic(),
             "home_kb": home_kb if (home_kb > 0 or not _DU_CACHE["home_kb"]) else _DU_CACHE["home_kb"],
             "subdirs": subdirs if (subdirs or not _DU_CACHE["subdirs"]) else _DU_CACHE["subdirs"],
+            "timed_out_dirs": timed_out_sorted,
             "scanning": False,
         })
+
+
+def _snapshot_quota_state() -> tuple[dict | None, list[dict], str]:
+    with _QUOTA_LOCK:
+        home = dict(_QUOTA_CACHE["home"]) if _QUOTA_CACHE["home"] else None
+        projects = [dict(p) for p in _QUOTA_CACHE["projects"]]
+        updated_at = _QUOTA_CACHE["updated_at"]
+    return home, projects, updated_at
 
 
 def _build_storage_with_du(storage: dict) -> dict:
     with _DU_LOCK:
         home_kb = _DU_CACHE["home_kb"]
-        subdirs = list(_DU_CACHE["subdirs"])
+        raw_subdirs = [dict(item) for item in _DU_CACHE["subdirs"]]
+        timed_out_dirs = list(_DU_CACHE["timed_out_dirs"])
         scanning = _DU_CACHE["scanning"]
-    home_used_bytes = home_kb * 1024
-    home_used_gb = round(home_used_bytes / 1e9, 6)
-    home_used_tb = round(home_used_bytes / 1e12, 6)
+    quota_home, quota_projects, quota_updated_at = _snapshot_quota_state()
+
+    du_used_bytes = home_kb * KIB
+    du_used_gb = round(du_used_bytes / GIB, 6)
+    if quota_home:
+        home_used_gb = quota_home["used_gb"]
+        home_used_tb = quota_home["used_tb"]
+        home_quota_gb = quota_home["quota_gb"]
+        home_quota_tb = quota_home["quota_tb"]
+        quota_source = "cluster_quota"
+        home_updated_at = quota_home.get("updated_at") or quota_updated_at
+    else:
+        home_used_gb = du_used_gb
+        home_used_tb = round(du_used_bytes / TIB, 6)
+        home_quota_gb = USER_HOME_QUOTA_GB
+        home_quota_tb = USER_HOME_QUOTA_TB
+        quota_source = "du"
+        home_updated_at = ""
+
+    share_denom = max(home_used_gb, du_used_gb)
+    subdirs = []
+    for item in raw_subdirs:
+        share = round(min(item["used_gb"] / share_denom * 100.0, 100.0), 1) if share_denom > 0 else 0.0
+        subdirs.append({**item, "share_pct": share})
+
     updated = dict(storage)
     updated["scanning"] = scanning
     updated["home_used_gb"] = home_used_gb
     updated["home_used_tb"] = home_used_tb
-    updated["home_quota_gb"] = USER_HOME_QUOTA_GB
-    updated["home_avail_gb"] = max(round(USER_HOME_QUOTA_GB - home_used_gb, 6), 0.0)
+    updated["du_used_gb"] = du_used_gb
+    updated["home_quota_gb"] = home_quota_gb
+    updated["home_avail_gb"] = max(round(home_quota_gb - home_used_gb, 6), 0.0)
+    updated["quota_source"] = quota_source
+    updated["quota_updated_at"] = home_updated_at
+    updated["timed_out_dirs"] = timed_out_dirs
     updated["used_tb"] = home_used_tb
-    updated["quota_tb"] = USER_HOME_QUOTA_TB
+    updated["quota_tb"] = home_quota_tb
     updated["subdirs"] = subdirs
-    updated["paths"] = build_user_paths(home_used_gb, subdirs, USER_HOME_QUOTA_GB)
+    updated["paths"] = build_user_paths(home_used_gb, subdirs, home_quota_gb, timed_out_dirs=timed_out_dirs)
+    if _INIT_FS_CACHE["initialized"] and (_INIT_FS_CACHE.get("df_project") is not None or quota_projects):
+        df_project = _INIT_FS_CACHE.get("df_project")
+        project_dirs = list(_INIT_FS_CACHE.get("project_dirs") or [])
+        updated["project"] = build_project_storage(df_project, project_dirs, quota_projects, quota_updated_at)
+    elif quota_projects and updated.get("project") is None:
+        updated["project"] = build_project_storage(None, [], quota_projects, quota_updated_at)
+    user = updated.get("user", "")
+    updated["users"] = [{
+        "user": user,
+        "used_tb": home_used_tb,
+        "used_gb": home_used_gb,
+        "quota_tb": home_quota_tb,
+        "files": 0,
+    }]
     return updated
 
 
@@ -209,7 +274,7 @@ def _trigger_du_scan(home_path: str = "~", force: bool = False) -> None:
     def _worker():
         time.sleep(1.0)
         try:
-            raw = run_remote(remote.DU_COMMAND, timeout=45)
+            raw = run_remote(remote.DU_COMMAND, timeout=160)
             _parse_and_store_du(raw, fallback_home=home_path)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -226,7 +291,26 @@ def _trigger_du_scan(home_path: str = "~", force: bool = False) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def _collect_storage(raw: str | None = None, force_du: bool = False) -> dict:
+def _store_quota_banner(raw: str) -> None:
+    parsed = parse_disk_usage_banner(raw)
+    has_data = bool(parsed["home"] or parsed["projects"])
+    with _QUOTA_LOCK:
+        if has_data:
+            _QUOTA_CACHE.update({
+                "at": time.monotonic(),
+                "home": parsed["home"],
+                "projects": parsed["projects"],
+                "updated_at": parsed["updated_at"],
+            })
+        elif _QUOTA_CACHE["home"] is None and not _QUOTA_CACHE["projects"]:
+            # Cluster has no quota banner script; avoid probing it on every refresh.
+            _QUOTA_CACHE["at"] = time.monotonic()
+
+
+def _collect_storage(raw: str | None = None, quota_raw: str | None = None, force_du: bool = False) -> dict:
+    if quota_raw is not None:
+        _store_quota_banner(quota_raw)
+
     if raw:
         user = _INIT_FS_CACHE["user"]
         home_path = _INIT_FS_CACHE["home_path"]
@@ -248,12 +332,15 @@ def _collect_storage(raw: str | None = None, force_du: bool = False) -> dict:
         # Last resort: the login name we connected with, when one is configured.
         user = user or clean_login_name(settings.CURRENT.ssh_user)
         if df_home:
+            _, quota_projects, quota_updated_at = _snapshot_quota_state()
             _INIT_FS_CACHE.update({
                 "initialized": True,
                 "user": user,
                 "home_path": home_path,
                 "df_home": df_home,
-                "project": build_project_storage(df_project, project_dirs),
+                "df_project": df_project,
+                "project_dirs": list(project_dirs),
+                "project": build_project_storage(df_project, project_dirs, quota_projects, quota_updated_at),
             })
 
     if not _INIT_FS_CACHE["initialized"] or not _INIT_FS_CACHE["df_home"]:
@@ -265,38 +352,19 @@ def _collect_storage(raw: str | None = None, force_du: bool = False) -> dict:
 
     _trigger_du_scan(home_path=home_path, force=force_du)
 
-    with _DU_LOCK:
-        home_kb = _DU_CACHE["home_kb"]
-        subdirs = list(_DU_CACHE["subdirs"])
-        scanning = _DU_CACHE["scanning"]
-
-    home_used_bytes = home_kb * 1024
-    home_used_gb = round(home_used_bytes / 1e9, 6)
-    home_used_tb = round(home_used_bytes / 1e12, 6)
-    paths = build_user_paths(home_used_gb, subdirs, USER_HOME_QUOTA_GB)
-
-    return {
+    base_storage = {
         "user": user,
         "home_path": home_path,
         "mount": df_home["mount"],
-        "scanning": scanning,
-        "home_used_gb": home_used_gb,
-        "home_used_tb": home_used_tb,
-        "home_quota_gb": USER_HOME_QUOTA_GB,
-        "home_avail_gb": max(round(USER_HOME_QUOTA_GB - home_used_gb, 6), 0.0),
         "fs_used_gb": df_home["used_gb"],
         "fs_total_gb": df_home["total_gb"],
         "fs_avail_gb": df_home["avail_gb"],
         "fs_used_tb": df_home["used_tb"],
         "fs_total_tb": df_home["quota_tb"],
         "fs_avail_tb": df_home["avail_tb"],
-        "quota_tb": USER_HOME_QUOTA_TB,
-        "used_tb": home_used_tb,
-        "paths": paths,
-        "subdirs": subdirs,
         "project": _INIT_FS_CACHE["project"],
-        "users": [{"user": user, "used_tb": home_used_tb, "used_gb": home_used_gb, "quota_tb": USER_HOME_QUOTA_TB, "files": 0}],
     }
+    return _build_storage_with_du(base_storage)
 
 
 def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> dict:
@@ -308,8 +376,15 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         cached_partitions = _STATIC_SLURM_CACHE["partitions"]
         cached_prio_cfg = _STATIC_SLURM_CACHE["prio_cfg"]
         cached_qos = list(_STATIC_SLURM_CACHE["qos"])
+    with _QUOTA_LOCK:
+        quota_age = time.monotonic() - _QUOTA_CACHE["at"]
+        need_quota = force_du or force_static or need_init_fs or _QUOTA_CACHE["at"] == 0.0 or quota_age >= _QUOTA_TTL
 
-    probe_command = remote.build_probe_command(need_static=need_static, need_init_fs=need_init_fs)
+    probe_command = remote.build_probe_command(
+        need_static=need_static,
+        need_init_fs=need_init_fs,
+        need_quota=need_quota,
+    )
 
     raw = run_remote(probe_command, timeout=max(settings.CURRENT.ssh_timeout, 20))
     sections = remote.split_sections(raw)
@@ -328,6 +403,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
     sprio_raw = "\n".join(sections["sprio"])
     sshare_raw = "\n".join(sections["sshare"])
     storage_raw = "\n".join(sections["storage"]) if need_init_fs else None
+    quota_raw = "\n".join(sections["quota"]) if need_quota else None
 
     partitions_map = parse_partitions(partitions_raw)
     prio_config = parse_priority_config(prio_cfg_raw)
@@ -353,7 +429,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
                 "prio_cfg": prio_cfg_raw,
                 "qos": list(qos_lines),
             })
-    storage = _collect_storage(storage_raw, force_du=force_du)
+    storage = _collect_storage(storage_raw, quota_raw=quota_raw, force_du=force_du)
     priority_payload = build_priority_payload(
         config=prio_config,
         all_jobs=all_jobs,
@@ -428,11 +504,13 @@ def update_settings(data: dict) -> dict:
                 "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b"",
             })
             _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": []})
-            _INIT_FS_CACHE.update({"initialized": False, "user": "", "home_path": "~", "df_home": None, "project": None})
+            _INIT_FS_CACHE.update({"initialized": False, "user": "", "home_path": "~", "df_home": None, "df_project": None, "project_dirs": [], "project": None})
         save_error = settings.save_settings()
     if connection_changed:
         with _DU_LOCK:
-            _DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "scanning": False})
+            _DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False})
+        with _QUOTA_LOCK:
+            _QUOTA_CACHE.update({"at": 0.0, "home": None, "projects": [], "updated_at": ""})
     return {**settings.get_settings(), "saved": not save_error, "save_error": save_error}
 
 
