@@ -34,13 +34,25 @@ pub fn start(app: AppHandle) {
     let _ = WAKE.set(Mutex::new(sender));
     let spawned = std::thread::Builder::new().name("madar-status".into()).spawn(move || {
         let mut force = false;
+        let mut last_interval: Option<u64> = None;
         loop {
             let wait_ms = match sidecar::ready(&app) {
                 Some(ready) => {
-                    let interval = refresh_interval_ms(ready.port).unwrap_or(DEFAULT_INTERVAL_MS);
-                    if interval > 0 || force {
-                        update(&app, ready.port, force);
-                    }
+                    // When auto-refresh is paused (0 ms), check /api/settings rather than
+                    // /api/metrics so we never trigger an SSH probe while paused.
+                    let interval = if last_interval == Some(0) && !force {
+                        let current = refresh_interval_ms(ready.port).unwrap_or(0);
+                        if current > 0 {
+                            update(&app, ready.port, false).unwrap_or(current)
+                        } else {
+                            0
+                        }
+                    } else {
+                        update(&app, ready.port, force)
+                            .or_else(|| refresh_interval_ms(ready.port))
+                            .unwrap_or(DEFAULT_INTERVAL_MS)
+                    };
+                    last_interval = Some(interval);
                     if interval > 0 { interval } else { DEFAULT_INTERVAL_MS }
                 }
                 None => WAITING_FOR_CORE_MS,
@@ -62,13 +74,18 @@ pub fn show_error<R: Runtime>(app: &AppHandle<R>, message: &str) {
     set_tray(app, "!", &format!("Madar HPC Monitor\n{}", shorten(first_line, 120)));
 }
 
-fn update<R: Runtime>(app: &AppHandle<R>, port: u16, force: bool) {
+fn update<R: Runtime>(app: &AppHandle<R>, port: u16, force: bool) -> Option<u64> {
     let path = if force { "/api/metrics?force=1" } else { "/api/metrics" };
-    let (title, tooltip) = match get_json(port, path) {
-        Some(payload) => describe(&payload),
+    let (payload, refresh_ms) = match get_json_with_refresh(port, path) {
+        Some((payload, header_ms)) => (Some(payload), header_ms),
+        None => (None, None),
+    };
+    let (title, tooltip) = match payload.as_ref() {
+        Some(data) => describe(data),
         None => ("—".to_string(), "Madar HPC Monitor\n后台服务无响应 / collector not responding".to_string()),
     };
     set_tray(app, &title, &tooltip);
+    refresh_ms
 }
 
 /// Menu-bar title and tooltip for a `/api/metrics` payload.
@@ -119,6 +136,10 @@ fn refresh_interval_ms(port: u16) -> Option<u64> {
 }
 
 fn get_json(port: u16, path: &str) -> Option<Value> {
+    get_json_with_refresh(port, path).map(|(value, _)| value)
+}
+
+fn get_json_with_refresh(port: u16, path: &str) -> Option<(Value, Option<u64>)> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
     // A probe can take a while: the SSH timeout is up to 60 s, plus the queries.
@@ -129,17 +150,31 @@ fn get_json(port: u16, path: &str) -> Option<Value> {
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).ok()?;
-    parse_response(&response)
+    parse_response_with_refresh(&response)
 }
 
 fn parse_response(response: &[u8]) -> Option<Value> {
+    parse_response_with_refresh(response).map(|(value, _)| value)
+}
+
+fn parse_response_with_refresh(response: &[u8]) -> Option<(Value, Option<u64>)> {
     let split = response.windows(4).position(|window| window == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..split]).ok()?;
-    let status_ok = head.split_whitespace().nth(1) == Some("200");
+    let mut lines = head.lines();
+    let status_ok = lines.next()?.split_whitespace().nth(1) == Some("200");
     if !status_ok {
         return None;
     }
-    serde_json::from_slice(&response[split + 4..]).ok()
+    let mut refresh_ms = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("x-refresh-ms") {
+                refresh_ms = value.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    let value = serde_json::from_slice(&response[split + 4..]).ok()?;
+    Some((value, refresh_ms))
 }
 
 fn shorten(text: &str, max_chars: usize) -> String {
@@ -183,8 +218,10 @@ mod tests {
 
     #[test]
     fn parses_only_successful_http_responses() {
-        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"refresh_ms\": 30000}";
-        assert_eq!(parse_response(ok).unwrap()["refresh_ms"], 30000);
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Refresh-Ms: 15000\r\n\r\n{\"refresh_ms\": 30000}";
+        let (val, header_ms) = parse_response_with_refresh(ok).unwrap();
+        assert_eq!(val["refresh_ms"], 30000);
+        assert_eq!(header_ms, Some(15000));
         assert!(parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n{}").is_none());
         assert!(parse_response(b"garbage").is_none());
     }

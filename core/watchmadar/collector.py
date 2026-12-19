@@ -54,8 +54,8 @@ _CACHE_LOCK = threading.Lock()
 _PROBE_COND = threading.Condition()
 _PROBE_IN_FLIGHT = False
 _CACHE: dict = {"at": 0.0, "du_at": 0.0, "payload": None, "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b""}
-_STATIC_SLURM_TTL = 600.0  # 10 minutes for partition/config/QoS metadata
-_STATIC_SLURM_CACHE: dict = {"at": 0.0, "partitions": "", "prio_cfg": "", "qos": []}
+_STATIC_SLURM_TTL = 600.0  # 10 minutes for partition/config/QoS/assoc metadata
+_STATIC_SLURM_CACHE: dict = {"at": 0.0, "partitions": "", "prio_cfg": "", "qos": [], "my_qos": [], "assoc": ""}
 _CACHE_TTL_CONNECTED = 50.0
 _CACHE_TTL_DISCONNECTED = 8.0
 _CACHE_STALE_TTL = 180.0
@@ -384,6 +384,8 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         cached_partitions = _STATIC_SLURM_CACHE["partitions"]
         cached_prio_cfg = _STATIC_SLURM_CACHE["prio_cfg"]
         cached_qos = list(_STATIC_SLURM_CACHE["qos"])
+        cached_my_qos = list(_STATIC_SLURM_CACHE["my_qos"])
+        cached_assoc = _STATIC_SLURM_CACHE["assoc"]
     with _QUOTA_LOCK:
         quota_age = time.monotonic() - _QUOTA_CACHE["at"]
         need_quota = force_du or force_static or need_init_fs or _QUOTA_CACHE["at"] == 0.0 or quota_age >= _QUOTA_TTL
@@ -401,10 +403,14 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         partitions_raw = "\n".join(sections["partitions"])
         prio_cfg_raw = "\n".join(sections["prio_cfg"])
         qos_lines = sections["qos"]
+        my_qos_lines = sections["my_qos"]
+        assoc_raw = "\n".join(sections["assoc"])
     else:
         partitions_raw = cached_partitions
         prio_cfg_raw = cached_prio_cfg
         qos_lines = cached_qos
+        my_qos_lines = cached_my_qos
+        assoc_raw = cached_assoc
 
     nodes_raw = "\n".join(sections["nodes"])
     queue_raw = "\n".join(sections["queue"])
@@ -436,6 +442,8 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
                 "partitions": partitions_raw,
                 "prio_cfg": prio_cfg_raw,
                 "qos": list(qos_lines),
+                "my_qos": list(my_qos_lines),
+                "assoc": assoc_raw,
             })
     storage = _collect_storage(storage_raw, quota_raw=quota_raw, force_du=force_du)
     priority_payload = build_priority_payload(
@@ -445,9 +453,9 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         user_rows=user_rows,
         ssh_user=storage.get("user", ""),
         partitions_map=partitions_map,
-        assoc_limits=parse_assoc_limits("\n".join(sections["assoc"])),
+        assoc_limits=parse_assoc_limits(assoc_raw),
     )
-    priority_payload["qos"] = build_qos_payload(qos_lines, sections["my_qos"], sections["my_jobs"])
+    priority_payload["qos"] = build_qos_payload(qos_lines, my_qos_lines, sections["my_jobs"])
     # Cap the payload, but never drop the user's own or their group's jobs:
     # low-priority pending jobs sort past the cap on a busy queue.
     jobs = all_jobs[:JOB_LIST_LIMIT] + [
@@ -511,7 +519,7 @@ def update_settings(data: dict) -> dict:
                 "at": 0.0, "du_at": 0.0, "payload": None,
                 "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b"",
             })
-            _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": []})
+            _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": [], "my_qos": [], "assoc": ""})
             _INIT_FS_CACHE.update({"initialized": False, "user": "", "home_path": "~", "df_home": None, "df_project": None, "project_dirs": [], "project": None})
         save_error = settings.save_settings()
     if connection_changed:

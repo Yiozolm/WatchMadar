@@ -11,7 +11,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -34,6 +36,55 @@ def find_ssh() -> str:
     return shutil.which("ssh") or "ssh"
 
 
+def _control_socket_dir() -> Path | None:
+    """Return a private (0700) directory short enough for OpenSSH Unix control sockets."""
+    candidates: list[Path] = []
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_runtime:
+        candidates.append(Path(xdg_runtime) / "wm-ssh")
+    uid_fn = getattr(os, "getuid", None)
+    uid_tag = str(uid_fn()) if callable(uid_fn) else "user"
+    candidates.append(Path("/tmp") / f"wm-ssh-{uid_tag}")
+    candidates.append(Path(tempfile.gettempdir()) / f"wm-ssh-{uid_tag}")
+
+    for folder in candidates:
+        # %C expands to a 40-char hash; stay well below the 104-byte macOS sun_path limit.
+        if len(str(folder)) + 44 >= 100:
+            continue
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            st = folder.lstat()
+            if not stat.S_ISDIR(st.st_mode):
+                continue
+            if callable(uid_fn) and st.st_uid != uid_fn():
+                continue
+            if st.st_mode & 0o077:
+                os.chmod(folder, 0o700)
+            return folder
+        except OSError:
+            continue
+    return None
+
+
+def _multiplex_options() -> list[str]:
+    """Return OpenSSH ControlMaster options on POSIX when using a real OpenSSH client."""
+    mode = os.environ.get("MADAR_SSH_MULTIPLEX", "").strip().lower()
+    if mode in {"0", "false", "no", "off"}:
+        return []
+    force_enable = mode in {"1", "true", "yes", "on"}
+    if not force_enable and (os.name != "posix" or settings.CURRENT.ssh_bin):
+        return []
+    sock_dir = _control_socket_dir()
+    if sock_dir is None:
+        return []
+    control_path = sock_dir / "%C"
+    return [
+        "-o", "ControlMaster=auto",
+        "-o", "ControlPersist=120",
+        "-o", f"ControlPath={control_path}",
+    ]
+
+
 def ssh_command(command: str, host: str | None = None, user: str | None = None, port: str | None = None) -> list[str]:
     """Build the ssh argv; ``host``/``user``/``port`` override the saved settings."""
     host = settings.CURRENT.ssh_host if host is None else host
@@ -48,6 +99,7 @@ def ssh_command(command: str, host: str | None = None, user: str | None = None, 
         "-o", "ServerAliveCountMax=2",
         "-o", "StrictHostKeyChecking=accept-new",
     ]
+    args.extend(_multiplex_options())
     config = Path(settings.CURRENT.ssh_config).expanduser()
     if settings.CURRENT.ssh_config and config.exists():
         args.extend(["-F", str(config)])

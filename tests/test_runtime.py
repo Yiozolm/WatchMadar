@@ -140,6 +140,22 @@ class SshSubprocessHygieneTest(unittest.TestCase):
         self.assertFalse(payload["cluster"]["connected"])
         self.assertEqual(payload["cluster"]["data_error"], "SSH probe timed out after 20s")
 
+    def test_ssh_multiplex_options_respect_platform_and_override(self):
+        from watchmadar import ssh
+
+        with mock.patch.dict(os.environ, {"MADAR_SSH_MULTIPLEX": "0"}):
+            self.assertEqual(ssh._multiplex_options(), [])
+        short_dir = Path(tempfile.mkdtemp(prefix="wm-"))
+        try:
+            with mock.patch.dict(os.environ, {"MADAR_SSH_MULTIPLEX": "1"}), \
+                    mock.patch.object(ssh, "_control_socket_dir", return_value=short_dir):
+                opts = ssh._multiplex_options()
+                self.assertIn("ControlMaster=auto", opts)
+                self.assertIn("ControlPersist=120", opts)
+                self.assertTrue(any(item.startswith("ControlPath=") and item.endswith("%C") for item in opts))
+        finally:
+            short_dir.rmdir()
+
 
 class ServerBindTest(unittest.TestCase):
     def test_bind_skips_the_reverse_dns_lookup(self):

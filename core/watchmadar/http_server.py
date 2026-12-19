@@ -95,6 +95,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         etag: str | None = None,
         is_gzip: bool = False,
         vary_encoding: bool = False,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         try:
             self.send_response(200)
@@ -107,6 +108,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_header("Vary", "Accept-Encoding")
             if is_gzip:
                 self.send_header("Content-Encoding", "gzip")
+            if extra_headers:
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
             self.send_header("Content-Length", str(len(payload)))
             super().end_headers()
             self.wfile.write(payload)
@@ -142,6 +146,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 cache_control="no-store",
                 is_gzip=is_gz,
                 vary_encoding=True,
+                extra_headers={"X-Refresh-Ms": str(get_settings()["refresh_ms"])},
             )
             return
 

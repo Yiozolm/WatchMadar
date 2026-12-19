@@ -66,13 +66,13 @@ def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool 
         r'''squeue -h -p gpu,interactive -o "%i|%j|%u|%P|%b|%M|%T|%N|%r|%Q|%a|%q|%l|%D" 2>/dev/null >"$madar_d/queue" & '''
         r'''sprio -h -p gpu,interactive -o "%i|%Y|%A|%F|%J|%P|%Q|%N|%a|%f" 2>/dev/null >"$madar_d/sprio" & '''
         r'''sshare -a -P -l 2>/dev/null >"$madar_d/sshare" & '''
-        r'''sacctmgr -nP show assoc user="$madar_u" format=QOS 2>/dev/null >"$madar_d/myqos" & '''
         r'''squeue -h -u "$madar_u" -o "%q|%T" 2>/dev/null >"$madar_d/myjobs" & '''
-        r'''(sacctmgr -nP show assoc format=Account,User,ParentName,GrpJobs,GrpSubmit,MaxJobs,MaxSubmit 2>/dev/null '''
-        r'''| awk -F'|' -v u="$madar_u" '$2=="" || $2==u' >"$madar_d/assoc") & '''
     ]
     if need_static:
         parts.append(
+            r'''sacctmgr -nP show assoc user="$madar_u" format=QOS 2>/dev/null >"$madar_d/myqos" & '''
+            r'''(sacctmgr -nP show assoc format=Account,User,ParentName,GrpJobs,GrpSubmit,MaxJobs,MaxSubmit 2>/dev/null '''
+            r'''| awk -F'|' -v u="$madar_u" '$2=="" || $2==u' >"$madar_d/assoc") & '''
             r'''scontrol show partition -o 2>/dev/null >"$madar_d/partitions" & '''
             r'''(scontrol show config 2>/dev/null | grep -E "^(Priority|FairShare|SchedulerType|PreemptMode|AccountingStorageEnforce)" >"$madar_d/prio_cfg") & '''
             r'''sacctmgr -nP show qos format=Name,Priority,MaxWall,MaxJobsPU,MaxSubmitPU 2>/dev/null >"$madar_d/qos" & '''
@@ -94,13 +94,13 @@ def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool 
         r'''printf '__MADAR_QUEUE__\n'; cat "$madar_d/queue" 2>/dev/null; '''
         r'''printf '__MADAR_SPRIO__\n'; cat "$madar_d/sprio" 2>/dev/null; '''
         r'''printf '__MADAR_SSHARE__\n'; cat "$madar_d/sshare" 2>/dev/null; '''
-        r'''printf '__MADAR_MYQOS__\n'; cat "$madar_d/myqos" 2>/dev/null; '''
-        r'''printf '__MADAR_MYJOBS__\n'; cat "$madar_d/myjobs" 2>/dev/null; '''
-        r'''printf '__MADAR_ASSOC__\n'; cat "$madar_d/assoc" 2>/dev/null'''
+        r'''printf '__MADAR_MYJOBS__\n'; cat "$madar_d/myjobs" 2>/dev/null'''
     )
     if need_static:
         parts.append(
-            r'''; printf '__MADAR_PARTITIONS__\n'; cat "$madar_d/partitions" 2>/dev/null; '''
+            r'''; printf '__MADAR_MYQOS__\n'; cat "$madar_d/myqos" 2>/dev/null; '''
+            r'''printf '__MADAR_ASSOC__\n'; cat "$madar_d/assoc" 2>/dev/null; '''
+            r'''printf '__MADAR_PARTITIONS__\n'; cat "$madar_d/partitions" 2>/dev/null; '''
             r'''printf '__MADAR_PRIO_CFG__\n'; cat "$madar_d/prio_cfg" 2>/dev/null; '''
             r'''printf '__MADAR_QOS__\n'; cat "$madar_d/qos" 2>/dev/null'''
         )
