@@ -1,6 +1,15 @@
+const readStorage = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+};
+
 const state = {
   data: null,
-  lang: localStorage.getItem("madar_lang") === "en" ? "en" : "zh",
+  lang: readStorage("madar_lang") === "en" ? "en" : "zh",
+  theme: readStorage("madar_theme") === "light" ? "light" : "dark",
   gpuFilter: "all",
   selectedNode: "all",
   jobFilter: "all",
@@ -16,6 +25,8 @@ const state = {
   timer: null,
   activeView: "overview",
   inFlight: false,
+  inFlightCount: 0,
+  manualFlightCount: 0,
   dataGen: 0,
   renderedGen: {},
   lastFetchAt: 0,
@@ -2365,9 +2376,45 @@ function render() {
   renderView(state.activeView, true);
 }
 
+function setTheme(theme, showNotification = false) {
+  const isLight = theme === "light";
+  state.theme = isLight ? "light" : "dark";
+  document.body.classList.toggle("light", isLight);
+  const themeBtn = $("#themeButton");
+  if (themeBtn) themeBtn.textContent = isLight ? "☾" : "☼";
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute("content", isLight ? "#eef3f6" : "#08131f");
+  try {
+    localStorage.setItem("madar_theme", state.theme);
+  } catch (_) {}
+  if (showNotification) {
+    showToastMessage(
+      isLight ? t("已切换到浅色主题", "Switched to light theme") : t("已切换到深色主题", "Switched to dark theme")
+    );
+  }
+}
+
+function setRefreshingUi(active) {
+  const refreshBtn = $("#refreshButton");
+  if (refreshBtn) {
+    refreshBtn.classList.toggle("is-spinning", active);
+    refreshBtn.innerHTML = active ? '<span class="spin-glyph">↻</span>' : "↻";
+  }
+  const rescanBtn = $("#rescanStorageBtn");
+  if (rescanBtn) rescanBtn.disabled = active;
+  const probeBtn = $("#testProbeButton");
+  if (probeBtn) probeBtn.disabled = active;
+}
+
 async function fetchMetrics(showToast = false, force = false) {
-  if (state.inFlight && !showToast) return;
+  const isManual = Boolean(showToast || force);
+  if (state.inFlight && !isManual) return;
+  state.inFlightCount += 1;
   state.inFlight = true;
+  if (isManual) {
+    state.manualFlightCount += 1;
+    setRefreshingUi(true);
+  }
   try {
     const url = `/api/metrics?_=${Date.now()}${force ? "&force=1" : ""}`;
     const response = await fetch(url, { cache: "no-store" });
@@ -2401,7 +2448,12 @@ async function fetchMetrics(showToast = false, force = false) {
     render();
     if (showToast) showToastMessage(t("未连接：请检查采集服务是否运行", "Disconnected: Please check if collector service is running"), true);
   } finally {
-    state.inFlight = false;
+    state.inFlightCount = Math.max(state.inFlightCount - 1, 0);
+    state.inFlight = state.inFlightCount > 0;
+    if (isManual) {
+      state.manualFlightCount = Math.max(state.manualFlightCount - 1, 0);
+      if (state.manualFlightCount === 0) setRefreshingUi(false);
+    }
   }
 }
 
@@ -2710,12 +2762,7 @@ function bindEvents() {
 
   $("#refreshButton").addEventListener("click", () => fetchMetrics(true, true));
   $("#themeButton").addEventListener("click", () => {
-    document.body.classList.toggle("light");
-    showToastMessage(
-      document.body.classList.contains("light")
-        ? t("已切换到浅色主题", "Switched to light theme")
-        : t("已切换到深色主题", "Switched to dark theme")
-    );
+    setTheme(state.theme === "light" ? "dark" : "light", true);
   });
   $("#settingsForm").addEventListener("submit", saveSettings);
   $("#testConnectionButton").addEventListener("click", testConnection);
@@ -2735,6 +2782,7 @@ function bindEvents() {
   });
 }
 
+setTheme(state.theme, false);
 applyStaticI18n();
 const initialHash = window.location.hash.replace(/^#/, "");
 setView(VIEW_META[initialHash] ? initialHash : "overview", { updateHash: false });
