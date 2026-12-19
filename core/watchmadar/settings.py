@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .storage import PROJECT_SCAN_DIR_LIMIT, normalize_project_scan_path
+
 REFRESH_MS_CHOICES = (0, 15000, 30000, 60000, 120000, 300000)
-_SAVED_SETTING_KEYS = ("ssh_host", "ssh_user", "ssh_port", "ssh_timeout", "refresh_ms")
+_SAVED_SETTING_KEYS = ("ssh_host", "ssh_user", "ssh_port", "ssh_timeout", "refresh_ms", "project_scan_dirs")
 
 
 @dataclass
@@ -26,6 +28,7 @@ class Settings:
     ssh_config: str = ""
     ssh_bin: str = ""
     refresh_ms: int = 60000  # browser auto-refresh interval; 0 pauses it
+    project_scan_dirs: list[str] = field(default_factory=list)
 
 
 def from_environment() -> Settings:
@@ -77,6 +80,7 @@ def get_settings() -> dict:
         "ssh_timeout": CURRENT.ssh_timeout,
         "ssh_config": CURRENT.ssh_config,
         "refresh_ms": CURRENT.refresh_ms,
+        "project_scan_dirs": list(CURRENT.project_scan_dirs),
     }
 
 
@@ -118,6 +122,17 @@ def apply_settings(data: dict) -> None:
             refresh_ms = -1
         if refresh_ms in REFRESH_MS_CHOICES:
             CURRENT.refresh_ms = refresh_ms
+    if "project_scan_dirs" in data and isinstance(data["project_scan_dirs"], list):
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in data["project_scan_dirs"]:
+            norm = normalize_project_scan_path(item)
+            if norm and norm not in seen:
+                seen.add(norm)
+                cleaned.append(norm)
+                if len(cleaned) >= PROJECT_SCAN_DIR_LIMIT:
+                    break
+        CURRENT.project_scan_dirs = cleaned
 
 
 def load_saved_settings() -> None:

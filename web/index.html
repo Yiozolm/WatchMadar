@@ -8,7 +8,7 @@
     <link rel="icon" type="image/png" href="logo.png" />
     <link rel="shortcut icon" type="image/png" href="logo.png" />
     <link rel="apple-touch-icon" href="logo.png" />
-    <link rel="stylesheet" href="styles.css?v=16" />
+    <link rel="stylesheet" href="styles.css?v=17" />
   </head>
   <body>
     <div class="app-shell">
@@ -381,9 +381,18 @@
                   <p class="eyebrow">PROJECT STORAGE / DPC</p>
                   <h2 data-i18n="st.projTitle">项目共享存储</h2>
                 </div>
-                <span class="small-muted" id="projMount">—</span>
+                <div class="panel-head-actions">
+                  <span class="small-muted" id="projMount">—</span>
+                  <button class="btn-chip" id="scanAllProjectsBtn" type="button" hidden title="扫描所有已添加的项目个人目录" data-i18n-title="st.scanAllProjTitle" data-i18n="st.scanAllProjBtn">↻ 扫描全部目录</button>
+                </div>
               </div>
               <div class="project-quota-list" id="projQuotaList" hidden></div>
+              <form class="project-add-bar" id="projAddForm" autocomplete="off">
+                <label class="project-add-label" for="projAddInput" data-i18n="st.projAddLabel">添加扫描目录</label>
+                <select class="project-add-prefix" id="projAddPrefix" aria-label="Project directory prefix"></select>
+                <input class="project-add-input" id="projAddInput" type="text" placeholder="输入子目录名（如 100069958_ku）或完整 /dpc/... 路径" data-i18n-placeholder="st.projAddPlaceholder" />
+                <button class="btn-chip" id="projAddBtn" type="submit" data-i18n="st.projAddBtn">+ 添加目录</button>
+              </form>
               <div class="project-storage-grid">
                 <div class="project-fact">
                   <span data-i18n="st.projDirs">我的项目目录</span>
@@ -796,6 +805,6 @@
         </footer>
       </main>
     </div>
-    <script src="app.js?v=14"></script>
+    <script src="app.js?v=15"></script>
   </body>
 </html>

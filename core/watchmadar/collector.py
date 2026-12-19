@@ -42,19 +42,23 @@ from .storage import (
     KIB,
     MIB,
     PROJECT_FS_MOUNT,
+    PROJECT_SCAN_DIR_LIMIT,
     TIB,
     USER_HOME_QUOTA_GB,
     USER_HOME_QUOTA_TB,
     build_project_storage,
     build_user_paths,
+    normalize_project_scan_path,
     parse_df_line,
     parse_disk_usage_banner,
+    parse_project_du_output,
+    project_name_from_path,
 )
 
 _CACHE_LOCK = threading.Lock()
 _PROBE_COND = threading.Condition()
 _PROBE_IN_FLIGHT = False
-_CACHE: dict = {"at": 0.0, "du_at": 0.0, "payload": None, "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b""}
+_CACHE: dict = {"at": 0.0, "du_state": None, "payload": None, "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b""}
 _STATIC_SLURM_TTL = 600.0  # 10 minutes for partition/config/QoS/assoc metadata
 _STATIC_SLURM_CACHE: dict = {"at": 0.0, "partitions": "", "prio_cfg": "", "qos": [], "my_qos": [], "assoc": ""}
 _CACHE_TTL_CONNECTED = 50.0
@@ -123,10 +127,15 @@ def disconnected_payload(error: str = "") -> dict:
 
 _DU_LOCK = threading.Lock()
 _QUOTA_LOCK = threading.Lock()
+_PROJECT_DU_LOCK = threading.Lock()
+_PROJECT_DU_SEM = threading.Semaphore(1)
 _QUOTA_TTL = 300.0  # OceanStor exporter refreshes every 5 minutes
 _INIT_FS_CACHE: dict = {"initialized": False, "user": "", "home_path": "~", "df_home": None, "df_project": None, "project_dirs": [], "project": None}
 _DU_CACHE: dict = {"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False}
 _QUOTA_CACHE: dict = {"at": 0.0, "home": None, "projects": [], "updated_at": ""}
+_PROJECT_DU_CACHE: dict[str, dict] = {}
+_PROJECT_DU_VER = 0
+_PROJECT_DU_TIMEOUT = 240  # 4 minutes overall cap per project scan
 _DU_REFRESH_SECONDS = 1800  # 30 minutes
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
 
@@ -200,6 +209,212 @@ def _snapshot_quota_state() -> tuple[dict | None, list[dict], str]:
     return home, projects, updated_at
 
 
+def _copy_project_scan(entry: dict) -> dict:
+    copied = dict(entry)
+    copied["subdirs"] = [dict(item) for item in entry.get("subdirs") or []]
+    copied["timed_out_dirs"] = list(entry.get("timed_out_dirs") or [])
+    return copied
+
+
+def _snapshot_project_scans(allowed_paths: list[str] | None = None) -> dict[str, dict]:
+    allowed = set(allowed_paths) if allowed_paths is not None else None
+    with _PROJECT_DU_LOCK:
+        return {
+            path: _copy_project_scan(entry)
+            for path, entry in _PROJECT_DU_CACHE.items()
+            if allowed is None or path in allowed
+        }
+
+
+def _project_scan_error_entry(target_path: str, error: str, truncated: bool = False) -> dict:
+    return {
+        "project": project_name_from_path(target_path),
+        "path": target_path,
+        "scanning": False,
+        "scanned": True,
+        "exists": None,
+        "used_gb": 0.0,
+        "used_mb": 0.0,
+        "used_tb": 0.0,
+        "subdirs": [],
+        "subdir_count": 0,
+        "other_count": 0,
+        "other_gb": 0.0,
+        "timed_out_dirs": [],
+        "truncated": bool(truncated),
+        "error": error,
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def add_project_scan_dir(raw_path: str) -> dict:
+    """Validate and persist a user-added ``/dpc/<project>/<subdir...>`` scan directory."""
+    global _PROJECT_DU_VER
+    norm = normalize_project_scan_path(raw_path)
+    if not norm:
+        return {"ok": False, "error": "Directory must be under /dpc/<project>/<subdir>"}
+
+    with _CACHE_LOCK:
+        current = list(settings.CURRENT.project_scan_dirs)
+        if norm not in current:
+            if len(current) >= PROJECT_SCAN_DIR_LIMIT:
+                return {"ok": False, "error": f"At most {PROJECT_SCAN_DIR_LIMIT} directories can be added"}
+            settings.CURRENT.project_scan_dirs = [*current, norm]
+            save_error = settings.save_settings()
+        else:
+            save_error = ""
+        scan_dirs = list(settings.CURRENT.project_scan_dirs)
+
+    with _PROJECT_DU_LOCK:
+        _PROJECT_DU_VER += 1
+        user_scans = {
+            path: _copy_project_scan(entry)
+            for path, entry in _PROJECT_DU_CACHE.items()
+            if path in scan_dirs
+        }
+    return {
+        "ok": True,
+        "path": norm,
+        "scan_dirs": scan_dirs,
+        "user_scans": user_scans,
+        "saved": not save_error,
+        "save_error": save_error,
+    }
+
+
+def remove_project_scan_dir(raw_path: str) -> dict:
+    """Remove a user-configured project scan directory and drop its cached scan."""
+    global _PROJECT_DU_VER
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False, "error": "Directory path is required"}
+    target = normalize_project_scan_path(raw_path) or raw_path.strip().rstrip("/")
+
+    with _CACHE_LOCK:
+        current = list(settings.CURRENT.project_scan_dirs)
+        updated = [item for item in current if item != target]
+        if len(updated) != len(current):
+            settings.CURRENT.project_scan_dirs = updated
+            save_error = settings.save_settings()
+        else:
+            save_error = ""
+        scan_dirs = list(settings.CURRENT.project_scan_dirs)
+
+    with _PROJECT_DU_LOCK:
+        _PROJECT_DU_CACHE.pop(target, None)
+        _PROJECT_DU_VER += 1
+        user_scans = {
+            path: _copy_project_scan(entry)
+            for path, entry in _PROJECT_DU_CACHE.items()
+            if path in scan_dirs
+        }
+    return {
+        "ok": True,
+        "path": target,
+        "scan_dirs": scan_dirs,
+        "user_scans": user_scans,
+        "saved": not save_error,
+        "save_error": save_error,
+    }
+
+
+def trigger_project_du_scan(target: str = "all") -> dict:
+    """Start an on-demand background ``du`` scan for user-added ``/dpc/...`` directories.
+
+    Never runs automatically; invoked explicitly from the storage page. Multiple
+    directories serialize through ``_PROJECT_DU_SEM`` to stay gentle on ``/dpc``.
+    """
+    global _PROJECT_DU_VER
+    with _CACHE_LOCK:
+        connected = bool(_CACHE["payload"] and _CACHE["payload"].get("cluster", {}).get("connected"))
+        scan_dirs = list(settings.CURRENT.project_scan_dirs)
+        gen = _CACHE_GEN
+    if not connected:
+        return {"ok": False, "error": "Not connected to cluster"}
+    if not scan_dirs:
+        return {"ok": False, "error": "No project directories added yet"}
+
+    req = (target or "all").strip()
+    if req in ("", "all"):
+        targets = list(scan_dirs)
+    else:
+        norm = normalize_project_scan_path(req)
+        if not norm or norm not in scan_dirs:
+            return {"ok": False, "error": f"Directory not configured: {req}"}
+        targets = [norm]
+
+    to_scan: list[str] = []
+    with _PROJECT_DU_LOCK:
+        for path in targets:
+            prev = _PROJECT_DU_CACHE.get(path)
+            if prev and prev.get("scanning"):
+                continue
+            if prev:
+                pending = _copy_project_scan(prev)
+                pending["scanning"] = True
+                pending["error"] = ""
+            else:
+                pending = {
+                    "project": project_name_from_path(path),
+                    "path": path,
+                    "scanning": True,
+                    "scanned": False,
+                    "exists": None,
+                    "used_gb": 0.0,
+                    "used_mb": 0.0,
+                    "used_tb": 0.0,
+                    "subdirs": [],
+                    "subdir_count": 0,
+                    "other_count": 0,
+                    "other_gb": 0.0,
+                    "timed_out_dirs": [],
+                    "truncated": False,
+                    "error": "",
+                    "scanned_at": "",
+                }
+            _PROJECT_DU_CACHE[path] = pending
+            to_scan.append(path)
+        if to_scan:
+            _PROJECT_DU_VER += 1
+        user_scans = {
+            path: _copy_project_scan(entry)
+            for path, entry in _PROJECT_DU_CACHE.items()
+            if path in scan_dirs
+        }
+
+    if to_scan:
+        def _worker():
+            global _PROJECT_DU_VER
+            for path in to_scan:
+                with _PROJECT_DU_SEM:
+                    with _CACHE_LOCK:
+                        if gen != _CACHE_GEN or path not in settings.CURRENT.project_scan_dirs:
+                            continue
+                    cmd = remote.build_project_du_command(path)
+                    try:
+                        raw = run_remote(cmd, timeout=_PROJECT_DU_TIMEOUT)
+                        parsed = parse_project_du_output(raw, target_path=path, truncated=False)
+                    except subprocess.TimeoutExpired as exc:
+                        partial = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                        if partial.strip():
+                            parsed = parse_project_du_output(partial, target_path=path, truncated=True)
+                        else:
+                            parsed = _project_scan_error_entry(path, "timeout", truncated=True)
+                    except Exception as exc:
+                        print(f"[madar-dashboard] project du scan failed ({path}): {exc}")
+                        parsed = _project_scan_error_entry(path, "scan_failed", truncated=False)
+                    parsed["scanned_at"] = datetime.now(timezone.utc).isoformat()
+                    with _CACHE_LOCK:
+                        if gen != _CACHE_GEN or path not in settings.CURRENT.project_scan_dirs:
+                            continue
+                    with _PROJECT_DU_LOCK:
+                        _PROJECT_DU_CACHE[path] = parsed
+                        _PROJECT_DU_VER += 1
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    return {"ok": True, "paths": targets, "scan_dirs": scan_dirs, "user_scans": user_scans}
+
+
 def _build_storage_with_du(storage: dict) -> dict:
     with _DU_LOCK:
         home_kb = _DU_CACHE["home_kb"]
@@ -207,6 +422,8 @@ def _build_storage_with_du(storage: dict) -> dict:
         timed_out_dirs = list(_DU_CACHE["timed_out_dirs"])
         scanning = _DU_CACHE["scanning"]
     quota_home, quota_projects, quota_updated_at = _snapshot_quota_state()
+    scan_dirs = list(settings.CURRENT.project_scan_dirs)
+    project_scans = _snapshot_project_scans(scan_dirs)
 
     du_used_bytes = home_kb * KIB
     du_used_gb = round(du_used_bytes / GIB, 6)
@@ -248,9 +465,20 @@ def _build_storage_with_du(storage: dict) -> dict:
     if _INIT_FS_CACHE["initialized"] and (_INIT_FS_CACHE.get("df_project") is not None or quota_projects):
         df_project = _INIT_FS_CACHE.get("df_project")
         project_dirs = list(_INIT_FS_CACHE.get("project_dirs") or [])
-        updated["project"] = build_project_storage(df_project, project_dirs, quota_projects, quota_updated_at)
+        updated["project"] = build_project_storage(
+            df_project,
+            project_dirs,
+            quota_projects,
+            quota_updated_at,
+            scan_dirs=scan_dirs,
+            user_scans=project_scans,
+        )
     elif quota_projects and updated.get("project") is None:
-        updated["project"] = build_project_storage(None, [], quota_projects, quota_updated_at)
+        updated["project"] = build_project_storage(
+            None, [], quota_projects, quota_updated_at, scan_dirs=scan_dirs, user_scans=project_scans
+        )
+    elif isinstance(updated.get("project"), dict):
+        updated["project"] = {**updated["project"], "scan_dirs": scan_dirs, "user_scans": project_scans}
     user = updated.get("user", "")
     updated["users"] = [{
         "user": user,
@@ -347,6 +575,7 @@ def _collect_storage(raw: str | None = None, quota_raw: str | None = None, force
         user = user or clean_login_name(settings.CURRENT.ssh_user)
         if df_home:
             _, quota_projects, quota_updated_at = _snapshot_quota_state()
+            scan_dirs = list(settings.CURRENT.project_scan_dirs)
             _INIT_FS_CACHE.update({
                 "initialized": True,
                 "user": user,
@@ -354,7 +583,14 @@ def _collect_storage(raw: str | None = None, quota_raw: str | None = None, force
                 "df_home": df_home,
                 "df_project": df_project,
                 "project_dirs": list(project_dirs),
-                "project": build_project_storage(df_project, project_dirs, quota_projects, quota_updated_at),
+                "project": build_project_storage(
+                    df_project,
+                    project_dirs,
+                    quota_projects,
+                    quota_updated_at,
+                    scan_dirs=scan_dirs,
+                    user_scans=_snapshot_project_scans(scan_dirs),
+                ),
             })
 
     if not _INIT_FS_CACHE["initialized"] or not _INIT_FS_CACHE["df_home"]:
@@ -525,15 +761,18 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
 
 
 def update_settings(data: dict) -> dict:
-    global _CACHE_GEN
+    global _CACHE_GEN, _PROJECT_DU_VER
     with _CACHE_LOCK:
         before = settings.connection_key()
+        before_scan_dirs = list(settings.CURRENT.project_scan_dirs)
         settings.apply_settings(data)
         connection_changed = settings.connection_key() != before
+        scan_dirs_changed = settings.CURRENT.project_scan_dirs != before_scan_dirs
+        current_scan_dirs = list(settings.CURRENT.project_scan_dirs)
         if connection_changed:
             _CACHE_GEN += 1
             _CACHE.update({
-                "at": 0.0, "du_at": 0.0, "payload": None,
+                "at": 0.0, "du_state": None, "payload": None,
                 "json_bytes": b"", "gzip_bytes": b"", "swr_json": b"", "swr_gzip": b"",
             })
             _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": [], "my_qos": [], "assoc": ""})
@@ -545,6 +784,15 @@ def update_settings(data: dict) -> dict:
             _DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False})
         with _QUOTA_LOCK:
             _QUOTA_CACHE.update({"at": 0.0, "home": None, "projects": [], "updated_at": ""})
+        with _PROJECT_DU_LOCK:
+            _PROJECT_DU_CACHE.clear()
+            _PROJECT_DU_VER += 1
+    elif scan_dirs_changed:
+        allowed = set(current_scan_dirs)
+        with _PROJECT_DU_LOCK:
+            for stale_path in [p for p in _PROJECT_DU_CACHE if p not in allowed]:
+                _PROJECT_DU_CACHE.pop(stale_path, None)
+            _PROJECT_DU_VER += 1
     return {**settings.get_settings(), "saved": not save_error, "save_error": save_error}
 
 
@@ -553,18 +801,22 @@ def _encode_payload(payload: dict) -> tuple[bytes, bytes]:
     return raw, gzip.compress(raw, compresslevel=5)
 
 
-def _current_du_at() -> float:
+def _current_du_state() -> tuple[float, bool, int]:
     with _DU_LOCK:
-        return float(_DU_CACHE["at"])
+        du_at = float(_DU_CACHE["at"])
+        du_scanning = bool(_DU_CACHE["scanning"])
+    with _PROJECT_DU_LOCK:
+        proj_ver = _PROJECT_DU_VER
+    return (du_at, du_scanning, proj_ver)
 
 
-def _store_cache_locked(payload: dict, du_at: float, gen: int) -> None:
+def _store_cache_locked(payload: dict, du_state: tuple[float, bool, int], gen: int) -> None:
     if gen != _CACHE_GEN:
         return
     json_bytes, gzip_bytes = _encode_payload(payload)
     _CACHE.update({
         "at": time.monotonic(),
-        "du_at": du_at,
+        "du_state": du_state,
         "payload": payload,
         "json_bytes": json_bytes,
         "gzip_bytes": gzip_bytes,
@@ -577,13 +829,13 @@ def _sync_cache_du_locked() -> None:
     payload = _CACHE["payload"]
     if payload is None or not payload.get("cluster", {}).get("connected"):
         return
-    du_at = _current_du_at()
-    if du_at == _CACHE["du_at"]:
+    du_state = _current_du_state()
+    if du_state == _CACHE["du_state"]:
         return
     updated = _sync_du_into_payload(payload)
     json_bytes, gzip_bytes = _encode_payload(updated)
     _CACHE.update({
-        "du_at": du_at,
+        "du_state": du_state,
         "payload": updated,
         "json_bytes": json_bytes,
         "gzip_bytes": gzip_bytes,
@@ -608,6 +860,7 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
     try:
         with _CACHE_LOCK:
             gen = _CACHE_GEN
+        du_state_before = _current_du_state()
         try:
             payload = _collect_ssh_metrics(force_du=force_du, force_static=force_static)
         except subprocess.TimeoutExpired as exc:
@@ -617,9 +870,9 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
         except (OSError, json.JSONDecodeError, RuntimeError) as exc:
             payload = disconnected_payload(str(exc))
             print(f"[madar-dashboard] SSH probe failed: {exc}")
-        du_at = _current_du_at()
         with _CACHE_LOCK:
-            _store_cache_locked(payload, du_at=du_at, gen=gen)
+            _store_cache_locked(payload, du_state=du_state_before, gen=gen)
+            _sync_cache_du_locked()
             return _CACHE["payload"] or payload
     finally:
         with _PROBE_COND:

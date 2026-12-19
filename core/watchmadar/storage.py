@@ -149,6 +149,57 @@ USER_HOME_QUOTA_GB = 50.0
 USER_HOME_QUOTA_TB = round(USER_HOME_QUOTA_GB / 1024.0, 6)
 PROJECT_FS_MOUNT = "/dpc"
 PROJECT_DEFAULT_QUOTA_TB = 2.0  # per project, from the Madar documentation
+PROJECT_SCAN_DIR_LIMIT = 30
+
+_PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PROJECT_SUBDIR_PART_RE = re.compile(r"^[A-Za-z0-9._@+][A-Za-z0-9._@+ -]{0,127}$")
+
+
+def is_valid_project_name(name: str) -> bool:
+    """Return True if ``name`` is a safe single path component for ``/dpc/<name>``."""
+    return bool(isinstance(name, str) and _PROJECT_NAME_RE.match(name))
+
+
+def normalize_project_scan_path(raw: str) -> str | None:
+    """Validate and normalize a user-added path under ``/dpc/<project>/<subdir...>``.
+
+    Requires at least two components below ``/dpc`` so a scan never targets the
+    entire shared ``/dpc`` filesystem or a whole project root. Rejects path
+    traversal (``.`` / ``..``), control characters, and shell metacharacters.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 256 or "\\" in text:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return None
+    mount_prefix = PROJECT_FS_MOUNT.rstrip("/") + "/"
+    if not text.startswith(mount_prefix):
+        return None
+    tail = text[len(mount_prefix) :].rstrip("/")
+    if not tail:
+        return None
+    parts = tail.split("/")
+    if len(parts) < 2 or len(parts) > 8:
+        return None
+    if not is_valid_project_name(parts[0]):
+        return None
+    for part in parts[1:]:
+        if not part or part in (".", "..") or part != part.strip():
+            return None
+        if not _PROJECT_SUBDIR_PART_RE.match(part):
+            return None
+    return f"{PROJECT_FS_MOUNT}/{'/'.join(parts)}"
+
+
+def project_name_from_path(path: str) -> str:
+    """Return the project name component of a normalized ``/dpc/<project>/...`` path."""
+    norm = normalize_project_scan_path(path)
+    if not norm:
+        return ""
+    mount_prefix = PROJECT_FS_MOUNT.rstrip("/") + "/"
+    return norm[len(mount_prefix) :].split("/", 1)[0]
 
 
 def build_project_storage(
@@ -156,13 +207,19 @@ def build_project_storage(
     dirs: list[str],
     quota_projects: list[dict] | None = None,
     quota_updated_at: str = "",
+    scan_dirs: list[str] | None = None,
+    user_scans: dict[str, dict] | None = None,
 ) -> dict | None:
     """Describe the shared project file system, or ``None`` if it is not mounted.
 
     When the cluster's ``user_disk_usage.sh`` banner is available, ``quotas``
     carries each project's real used/hard/soft quota from the OceanStor exporter.
+    ``scan_dirs`` holds the user's configured personal directories under ``/dpc``,
+    and ``user_scans`` carries on-demand ``du`` results keyed by normalized path.
     """
     quotas = list(quota_projects or [])
+    configured_dirs = list(scan_dirs or [])
+    scans = dict(user_scans or {})
     if not df_project or df_project["mount"] != PROJECT_FS_MOUNT:
         if not quotas:
             return None
@@ -176,6 +233,8 @@ def build_project_storage(
             "fs_used_pct": 0.0,
             "quotas": quotas,
             "quota_updated_at": quota_updated_at,
+            "scan_dirs": configured_dirs,
+            "user_scans": scans,
         }
     total = df_project["total_bytes"]
     return {
@@ -188,6 +247,114 @@ def build_project_storage(
         "fs_used_pct": round(df_project["used_bytes"] / total * 100, 1) if total else 0.0,
         "quotas": quotas,
         "quota_updated_at": quota_updated_at,
+        "scan_dirs": configured_dirs,
+        "user_scans": scans,
+    }
+
+
+def _parse_nonneg_kb(value: str) -> int:
+    try:
+        return max(int(float(value)), 0)
+    except (ValueError, TypeError):
+        return 0
+
+
+def parse_project_du_output(
+    raw: str,
+    target_path: str,
+    truncated: bool = False,
+) -> dict:
+    """Parse output of :func:`watchmadar.remote.build_project_du_command`.
+
+    Returns a structured per-directory summary for a user-configured path under
+    ``/dpc/<project>/<subdir...>``.
+    """
+    user_path = normalize_project_scan_path(target_path) or target_path.strip().rstrip("/")
+    exists_flag = ""
+    du_lines: list[str] = []
+    in_dirs = False
+
+    for line in (raw or "").splitlines():
+        if line.strip() == "USER_DIRS|":
+            in_dirs = True
+            continue
+        if in_dirs:
+            if line.strip():
+                du_lines.append(line.strip())
+            continue
+        key, _, value = line.partition("|")
+        if key == "USER_PATH" and value.strip():
+            user_path = value.strip().rstrip("/")
+        elif key == "EXISTS" and value.strip():
+            exists_flag = value.strip().lower()
+
+    project_name = project_name_from_path(user_path)
+    raw_subdirs: list[tuple[str, int]] = []
+    timed_out_dirs: list[str] = []
+    norm_base = user_path.rstrip("/")
+    for dline in du_lines:
+        parts = dline.split(None, 1)
+        if len(parts) < 2:
+            continue
+        dpath = parts[1].strip().rstrip("/")
+        if not dpath.startswith(norm_base + "/"):
+            continue
+        rel_name = dpath[len(norm_base) + 1 :]
+        if not rel_name or "/" in rel_name:
+            continue
+        if parts[0] == "TIMEOUT":
+            timed_out_dirs.append(rel_name)
+            continue
+        raw_subdirs.append((rel_name, _parse_nonneg_kb(parts[0])))
+
+    raw_subdirs.sort(key=lambda item: (-item[1], item[0]))
+    total_kb = sum(kb for _, kb in raw_subdirs)
+    used_bytes = total_kb * KIB
+    subdirs = []
+    for name, kb in raw_subdirs[:10]:
+        entry_bytes = kb * KIB
+        share = round(kb / total_kb * 100.0, 1) if total_kb > 0 else 0.0
+        subdirs.append({
+            "name": name,
+            "used_gb": round(entry_bytes / GIB, 6),
+            "used_mb": round(entry_bytes / MIB, 2),
+            "share_pct": min(share, 100.0),
+        })
+    other_items = raw_subdirs[10:]
+    other_kb = sum(kb for _, kb in other_items)
+
+    exists: bool | None
+    error = ""
+    if exists_flag == "yes":
+        exists = True
+    elif exists_flag == "no":
+        exists = False
+    elif exists_flag == "unreadable":
+        exists = True
+        error = "permission_denied"
+    elif truncated and (in_dirs or raw_subdirs or timed_out_dirs):
+        exists = True
+    else:
+        exists = None
+        error = "timeout" if truncated else "scan_failed"
+
+    return {
+        "project": project_name,
+        "path": user_path,
+        "scanning": False,
+        "scanned": True,
+        "exists": exists,
+        "used_gb": round(used_bytes / GIB, 6),
+        "used_mb": round(used_bytes / MIB, 2),
+        "used_tb": round(used_bytes / TIB, 6),
+        "subdirs": subdirs,
+        "subdir_count": len(raw_subdirs),
+        "other_count": len(other_items),
+        "other_gb": round(other_kb * KIB / GIB, 6),
+        "timed_out_dirs": sorted(set(timed_out_dirs)),
+        "truncated": bool(truncated),
+        "error": error,
+        "scanned_at": "",
     }
 
 

@@ -7,8 +7,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -27,30 +29,47 @@ FAKE_SSH = ROOT / "tests" / "fake_cluster" / "ssh"
 
 class SettingsValidationTest(unittest.TestCase):
     def setUp(self):
-        self.saved = settings.Settings(**vars(settings.CURRENT))
+        saved_vars = dict(vars(settings.CURRENT))
+        saved_vars["project_scan_dirs"] = list(settings.CURRENT.project_scan_dirs)
+        self.saved = settings.Settings(**saved_vars)
 
     def tearDown(self):
         for key, value in vars(self.saved).items():
-            setattr(settings.CURRENT, key, value)
+            setattr(settings.CURRENT, key, list(value) if isinstance(value, list) else value)
 
     def test_invalid_values_are_ignored_or_clamped(self):
-        settings.apply_settings({"ssh_host": "login.example.org", "ssh_port": "2222", "ssh_timeout": 5, "refresh_ms": 30000})
+        settings.apply_settings({
+            "ssh_host": "login.example.org",
+            "ssh_port": "2222",
+            "ssh_timeout": 5,
+            "refresh_ms": 30000,
+            "project_scan_dirs": ["/dpc/kuex0095/100069958_ku/", "/dpc/kuex0095", "/etc/passwd", "/dpc/kuex0095/100069958_ku"],
+        })
         settings.apply_settings({"ssh_host": "-oProxyCommand=x", "ssh_user": "a b", "ssh_port": "99999", "ssh_timeout": 999, "refresh_ms": 1234})
         current = settings.get_settings()
         self.assertEqual(current["ssh_host"], "login.example.org")
         self.assertEqual(current["ssh_port"], "2222")
         self.assertEqual(current["ssh_timeout"], 60.0)
         self.assertEqual(current["refresh_ms"], 30000)
+        self.assertEqual(current["project_scan_dirs"], ["/dpc/kuex0095/100069958_ku"])
 
     def test_save_and_load_round_trip(self):
         path = Path(tempfile.mkdtemp()) / "settings.local.json"
         with mock.patch.object(settings, "_settings_file", path):
-            settings.apply_settings({"ssh_user": "alice", "refresh_ms": 120000})
+            settings.apply_settings({
+                "ssh_user": "alice",
+                "refresh_ms": 120000,
+                "project_scan_dirs": ["/dpc/kuex0095/100069958_ku", "/dpc/teach0030/100069958"],
+            })
             self.assertEqual(settings.save_settings(), "")
-            self.assertEqual(json.loads(path.read_text())["ssh_user"], "alice")
+            saved_json = json.loads(path.read_text())
+            self.assertEqual(saved_json["ssh_user"], "alice")
+            self.assertEqual(saved_json["project_scan_dirs"], ["/dpc/kuex0095/100069958_ku", "/dpc/teach0030/100069958"])
             settings.CURRENT.ssh_user = ""
+            settings.CURRENT.project_scan_dirs = []
             settings.load_saved_settings()
             self.assertEqual(settings.CURRENT.ssh_user, "alice")
+            self.assertEqual(settings.CURRENT.project_scan_dirs, ["/dpc/kuex0095/100069958_ku", "/dpc/teach0030/100069958"])
 
     def test_connected_cache_ttl_respects_short_refresh_intervals(self):
         from watchmadar import collector
@@ -199,6 +218,96 @@ class ServerBindTest(unittest.TestCase):
             if w_fd >= 0:
                 os.close(w_fd)
             reader.close()
+
+    def test_scan_project_http_endpoint(self):
+        from watchmadar import http_server
+
+        server = http_server.bind_free_port("127.0.0.1", 18980)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            req_wrong_ct = urllib.request.Request(
+                base + "/api/storage/scan-project",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "text/plain"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_wrong_ct, timeout=5)
+            self.assertEqual(ctx.exception.code, 415)
+
+            req_bad_type = urllib.request.Request(
+                base + "/api/storage/scan-project",
+                data=json.dumps({"path": 123}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_bad_type, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read())
+            self.assertFalse(body["ok"])
+
+            expected_scan = {
+                "ok": True,
+                "paths": ["/dpc/kuex0095/100069958_ku"],
+                "scan_dirs": ["/dpc/kuex0095/100069958_ku"],
+                "user_scans": {"/dpc/kuex0095/100069958_ku": {"scanning": True}},
+            }
+            with mock.patch.object(http_server, "trigger_project_du_scan", return_value=expected_scan) as scan_mock:
+                req_ok = urllib.request.Request(
+                    base + "/api/storage/scan-project",
+                    data=json.dumps({"path": "/dpc/kuex0095/100069958_ku"}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read())
+                self.assertEqual(body, expected_scan)
+                scan_mock.assert_called_once_with("/dpc/kuex0095/100069958_ku")
+
+            expected_add = {"ok": True, "path": "/dpc/kuex0095/100069958_ku", "scan_dirs": ["/dpc/kuex0095/100069958_ku"], "user_scans": {}}
+            with mock.patch.object(http_server, "add_project_scan_dir", return_value=expected_add) as add_mock:
+                req_add = urllib.request.Request(
+                    base + "/api/storage/project-dirs",
+                    data=json.dumps({"action": "add", "path": "/dpc/kuex0095/100069958_ku"}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_add, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read())
+                self.assertEqual(body, expected_add)
+                add_mock.assert_called_once_with("/dpc/kuex0095/100069958_ku")
+
+            expected_rm = {"ok": True, "path": "/dpc/kuex0095/100069958_ku", "scan_dirs": [], "user_scans": {}}
+            with mock.patch.object(http_server, "remove_project_scan_dir", return_value=expected_rm) as rm_mock:
+                req_rm = urllib.request.Request(
+                    base + "/api/storage/project-dirs",
+                    data=json.dumps({"action": "remove", "path": "/dpc/kuex0095/100069958_ku"}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_rm, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read())
+                self.assertEqual(body, expected_rm)
+                rm_mock.assert_called_once_with("/dpc/kuex0095/100069958_ku")
+
+            req_bad_action = urllib.request.Request(
+                base + "/api/storage/project-dirs",
+                data=json.dumps({"action": "noop", "path": "/dpc/kuex0095/x"}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_bad_action, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read())
+            self.assertFalse(body["ok"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 @unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")

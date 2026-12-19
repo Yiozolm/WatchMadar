@@ -9,6 +9,10 @@ shell text in one place makes it easy to review what touches the cluster.
 
 from __future__ import annotations
 
+import shlex
+
+from .storage import normalize_project_scan_path
+
 
 # The login name drives every "is this mine" decision, so try several sources
 # and always terminate the line: a bare `id -un` that prints nothing would
@@ -44,6 +48,32 @@ QUOTA_COMMAND = (
     r'''(for madar_q in /apps/rc_util/admin_tools/scripts/user_disk_usage.sh /apps/rc_util/script/user_disk_usage.sh; do '''
     r'''if [ -x "$madar_q" ]; then timeout 5 "$madar_q" 2>/dev/null; break; fi; done)'''
 )
+
+
+def build_project_du_command(target_path: str) -> str:
+    """Read-only ``du`` scan of a user-configured directory under ``/dpc``.
+
+    Bounded to 6 concurrent walks with a 120 s cap per entry so shared
+    project storage metadata servers are not overloaded.
+    """
+    norm = normalize_project_scan_path(target_path)
+    if not norm:
+        raise ValueError(f"invalid project scan path: {target_path!r}")
+    quoted = shlex.quote(norm)
+    return (
+        f"madar_p={quoted}; "
+        r'''printf 'USER_PATH|%s\n' "$madar_p"; '''
+        r'''if [ ! -d "$madar_p" ]; then printf 'EXISTS|no\n'; '''
+        r'''elif [ ! -r "$madar_p" ] || [ ! -x "$madar_p" ]; then printf 'EXISTS|unreadable\n'; '''
+        r'''else printf 'EXISTS|yes\nUSER_DIRS|\n'; '''
+        r'''madar_n=0; for d in "$madar_p"/.[!.]* "$madar_p"/*; do '''
+        r'''[ -e "$d" ] && [ ! -L "$d" ] || continue; '''
+        r'''(madar_out=$(timeout 120 du -sk -x "$d" 2>/dev/null); madar_rc=$?; '''
+        r'''if [ -n "$madar_out" ]; then printf '%s\n' "$madar_out"; '''
+        r'''elif [ "$madar_rc" -eq 124 ] || [ "$madar_rc" -eq 137 ] || [ "$madar_rc" -eq 143 ]; then printf 'TIMEOUT\t%s\n' "$d"; fi) & '''
+        r'''madar_n=$((madar_n + 1)); if [ "$madar_n" -ge 6 ]; then wait; madar_n=0; fi; '''
+        r'''done; wait; fi; true'''
+    )
 
 
 def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool | None = None) -> str:

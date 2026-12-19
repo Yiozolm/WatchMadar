@@ -30,6 +30,7 @@ const state = {
   dataGen: 0,
   renderedGen: {},
   lastFetchAt: 0,
+  expandedProjects: new Set(),
 };
 
 // .app-shell is scaled with CSS zoom on large screens. Chromium applies zoom to
@@ -147,6 +148,11 @@ const I18N_EN = {
   "st.scanScopeNote": "Scope: Top-level & hidden directories (e.g. .conda / .cache)",
   "st.quotaBaseNote": "Quota baseline <b>50 GB</b>",
   "st.projTitle": "Shared Project Storage",
+  "st.scanAllProjTitle": "Scan all added personal directories under /dpc",
+  "st.scanAllProjBtn": "↻ Scan All Dirs",
+  "st.projAddLabel": "Add scan dir",
+  "st.projAddPlaceholder": "Subdir name (e.g. 100069958_ku) or full /dpc/... path",
+  "st.projAddBtn": "+ Add Dir",
   "st.projDirs": "My project directories",
   "st.projQuota": "Default quota per project",
   "st.projFs": "File system usage (all projects combined)",
@@ -1449,48 +1455,335 @@ function formatTbText(tb) {
   return val >= 1024 ? `${(val / 1024).toFixed(2)} PB` : `${val.toFixed(val >= 10 ? 0 : 1)} TB`;
 }
 
-function renderProjectStorage(project) {
+function formatScanClock(isoStr) {
+  if (!isoStr) return "";
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleTimeString(isEn() ? "en-GB" : "zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function projectNameFromDpcPath(fullPath, mount = "/dpc") {
+  const prefix = `${String(mount || "/dpc").replace(/\/+$/, "")}/`;
+  const clean = String(fullPath || "").replace(/\/+$/, "");
+  if (!clean.startsWith(prefix)) return "";
+  return clean.slice(prefix.length).split("/")[0] || "";
+}
+
+function relativePathInProject(fullPath, projPath) {
+  const prefix = `${String(projPath || "").replace(/\/+$/, "")}/`;
+  const clean = String(fullPath || "").replace(/\/+$/, "");
+  return clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
+}
+
+function renderProjectScanEntry(projItem, dirPath, scan) {
+  const relLabel = relativePathInProject(dirPath, projItem.path);
+  const isScanning = Boolean(scan && scan.scanning);
+  const isScanned = Boolean(scan && scan.scanned);
+  const subdirs = scan?.subdirs || [];
+  const isExpanded = state.expandedProjects.has(dirPath);
+
+  let infoHtml = "";
+  if (!scan) {
+    infoHtml = `<div class="project-my-summary">
+      <code class="project-my-path" title="${escapeHtml(dirPath)}">${escapeHtml(relLabel)}</code>
+      <span class="project-my-meta">${t("未扫描 · 点击右侧扫描统计占用", "Not scanned yet · click Scan to measure")}</span>
+    </div>`;
+  } else if (isScanning && !isScanned) {
+    infoHtml = `<span class="project-my-state scanning"><i></i><code title="${escapeHtml(dirPath)}">${escapeHtml(relLabel)}</code> ${t("正在扫描…", "Scanning…")}</span>`;
+  } else if (scan.exists === false) {
+    const rescanTag = isScanning ? `<span class="project-my-tag scanning">${t("重新扫描中…", "Rescanning…")}</span>` : "";
+    infoHtml = `<span class="project-my-state warn">⚠ <code title="${escapeHtml(dirPath)}">${escapeHtml(relLabel)}</code> ${t("目录不存在", "Directory not found")}</span>${rescanTag}`;
+  } else if (scan.error) {
+    const errMap = {
+      permission_denied: t("无权限读取", "Permission denied"),
+      timeout: t("扫描超时", "Timed out"),
+    };
+    const errMsg = errMap[scan.error] || t("扫描失败", "Scan failed");
+    const rescanTag = isScanning ? `<span class="project-my-tag scanning">${t("重新扫描中…", "Rescanning…")}</span>` : "";
+    infoHtml = `<span class="project-my-state warn">⚠ <code title="${escapeHtml(dirPath)}">${escapeHtml(relLabel)}</code> ${escapeHtml(errMsg)}</span>${rescanTag}`;
+  } else {
+    const usedGb = Number(scan.used_gb) || 0;
+    const sizeText = formatSizeText(usedGb);
+    const metaParts = [];
+    if (projItem.hasQuota && projItem.used_gb > 0) {
+      const ofUsed = Math.min((usedGb / projItem.used_gb) * 100, 100).toFixed(1);
+      metaParts.push(isEn() ? `${ofUsed}% of project used` : `占项目已用 ${ofUsed}%`);
+    }
+    if (projItem.quota_gb > 0) {
+      const ofQuota = Math.min((usedGb / projItem.quota_gb) * 100, 100).toFixed(1);
+      metaParts.push(
+        projItem.hasQuota
+          ? isEn()
+            ? `${ofQuota}% of quota`
+            : `占配额 ${ofQuota}%`
+          : isEn()
+            ? `${ofQuota}% of default quota`
+            : `占默认配额 ${ofQuota}%`
+      );
+    }
+    const clock = formatScanClock(scan.scanned_at);
+    if (clock) {
+      metaParts.push(isEn() ? `Scanned ${clock}` : `${clock} 扫描`);
+    }
+    if (usedGb === 0 && !subdirs.length && !(scan.timed_out_dirs || []).length && !scan.truncated) {
+      metaParts.push(t("目录为空", "Empty directory"));
+    }
+
+    const tags = [];
+    if (isScanning) {
+      tags.push(`<span class="project-my-tag scanning">${t("重新扫描中…", "Rescanning…")}</span>`);
+    }
+    const timedOut = scan.timed_out_dirs || [];
+    if (timedOut.length > 0) {
+      const names = timedOut.slice(0, 2).join(", ") + (timedOut.length > 2 ? "…" : "");
+      tags.push(
+        `<span class="project-my-tag warn">${escapeHtml(
+          isEn() ? `⚠ Timed out: ${names}` : `⚠ 超时未计入: ${names}`
+        )}</span>`
+      );
+    } else if (scan.truncated) {
+      tags.push(`<span class="project-my-tag warn">${escapeHtml(t("⚠ 扫描超时，结果可能不完整", "⚠ Timed out; partial result"))}</span>`);
+    }
+
+    infoHtml = `<div class="project-my-summary">
+      <code class="project-my-path" title="${escapeHtml(dirPath)}">${escapeHtml(relLabel)}</code>
+      <span class="project-my-size"><b>${escapeHtml(sizeText)}</b></span>
+      ${metaParts.length ? `<span class="project-my-meta">${escapeHtml(metaParts.join(" · "))}</span>` : ""}
+      ${tags.join("")}
+    </div>`;
+  }
+
+  const toggleBtn = subdirs.length > 0
+    ? `<button class="btn-chip btn-chip-sm project-detail-toggle" type="button" data-toggle-project="${escapeHtml(dirPath)}">${
+        isExpanded
+          ? t("收起 ▴", "Hide ▴")
+          : isEn()
+            ? `Subdirs (${scan.subdir_count || subdirs.length}) ▾`
+            : `明细 (${scan.subdir_count || subdirs.length}) ▾`
+      }</button>`
+    : "";
+
+  const scanBtnLabel = isScanning
+    ? t("扫描中…", "Scanning…")
+    : isScanned
+      ? t("↻ 重扫", "↻ Rescan")
+      : t("↻ 扫描", "↻ Scan");
+  const scanBtn = `<button class="btn-chip btn-chip-sm" type="button" data-scan-path="${escapeHtml(dirPath)}" ${
+    isScanning ? "disabled" : ""
+  }>${scanBtnLabel}</button>`;
+  const removeBtn = `<button class="btn-chip btn-chip-sm btn-chip-icon" type="button" data-remove-path="${escapeHtml(
+    dirPath
+  )}" title="${escapeHtml(t("移除此目录", "Remove directory"))}" aria-label="${escapeHtml(
+    t("移除此目录", "Remove directory")
+  )}">✕</button>`;
+
+  let subdirsHtml = "";
+  if (isExpanded && subdirs.length > 0) {
+    const rows = subdirs.map((item, idx) => {
+      const icon = item.name.startsWith(".") ? "⚙" : "📁";
+      const color = PIE_COLORS[idx % PIE_COLORS.length];
+      const share = Number(item.share_pct) || 0;
+      const usedGb = item.used_gb ?? item.used_mb / 1024;
+      return `<div class="project-subdir-row">
+        <span class="project-subdir-rank">${String(idx + 1).padStart(2, "0")}</span>
+        <span class="project-subdir-icon">${icon}</span>
+        <div class="project-subdir-main">
+          <div class="project-subdir-head">
+            <span class="project-subdir-name" title="${escapeHtml(`${dirPath}/${item.name}`)}">${escapeHtml(item.name)}</span>
+            <small>${share.toFixed(1)}%</small>
+          </div>
+          <div class="project-subdir-bar"><span style="width:${Math.max(share, usedGb > 0 ? 2 : 0)}%;background:${color}"></span></div>
+        </div>
+        <span class="project-subdir-size">${escapeHtml(formatSizeText(usedGb))}</span>
+      </div>`;
+    });
+    if ((scan.other_count || 0) > 0 && (scan.other_gb || 0) > 0) {
+      const totalGb = Math.max(Number(scan.used_gb) || 0, 0.000001);
+      const otherShare = Math.min((scan.other_gb / totalGb) * 100, 100);
+      rows.push(`<div class="project-subdir-row muted">
+        <span class="project-subdir-rank">··</span>
+        <span class="project-subdir-icon">📄</span>
+        <div class="project-subdir-main">
+          <div class="project-subdir-head">
+            <span class="project-subdir-name">${escapeHtml(
+              isEn() ? `Other ${scan.other_count} entries` : `其他 ${scan.other_count} 个目录/文件`
+            )}</span>
+            <small>${otherShare.toFixed(1)}%</small>
+          </div>
+          <div class="project-subdir-bar"><span style="width:${Math.max(otherShare, 2)}%;background:var(--muted)"></span></div>
+        </div>
+        <span class="project-subdir-size">${escapeHtml(formatSizeText(scan.other_gb))}</span>
+      </div>`);
+    }
+    subdirsHtml = `<div class="project-subdirs">${rows.join("")}</div>`;
+  }
+
+  return `<div class="project-my-entry">
+    <div class="project-my-row">
+      <div class="project-my-info">${infoHtml}</div>
+      <div class="project-my-actions">${toggleBtn}${scanBtn}${removeBtn}</div>
+    </div>
+    ${subdirsHtml}
+  </div>`;
+}
+
+function renderProjectUserSection(projItem, projScanDirs, userScans) {
+  if (!projScanDirs.length) {
+    return `<div class="project-my-row project-my-empty">
+      <span class="project-my-state muted">${t(
+        "尚未添加个人目录，点击右侧选择此项目快速添加",
+        "No personal directory added yet"
+      )}</span>
+      <div class="project-my-actions">
+        <button class="btn-chip btn-chip-sm" type="button" data-quick-add-prefix="${escapeHtml(projItem.path)}">${t(
+          "+ 添加目录",
+          "+ Add Dir"
+        )}</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="project-my-list">${projScanDirs
+    .map((dirPath) => renderProjectScanEntry(projItem, dirPath, userScans[dirPath] || null))
+    .join("")}</div>`;
+}
+
+function syncProjectAddControls(mergedProjects, sshUser) {
+  const prefixEl = $("#projAddPrefix");
+  const inputEl = $("#projAddInput");
+  if (prefixEl) {
+    const langKey = isEn() ? "en" : "zh";
+    const optionsKey = `${langKey}|${mergedProjects.map((p) => p.path).join(",")}`;
+    if (prefixEl.dataset.optionsKey !== optionsKey) {
+      const prevValue = prefixEl.value;
+      const opts = mergedProjects.map(
+        (p) => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.path)}/</option>`
+      );
+      opts.push(
+        `<option value="__custom__">${escapeHtml(t("完整路径 (/dpc/...)", "Full path (/dpc/...)"))}</option>`
+      );
+      prefixEl.innerHTML = opts.join("");
+      prefixEl.dataset.optionsKey = optionsKey;
+      if (prevValue && [...prefixEl.options].some((o) => o.value === prevValue)) {
+        prefixEl.value = prevValue;
+      }
+    }
+  }
+  if (inputEl) {
+    const sample = sshUser || "100069958";
+    inputEl.placeholder = isEn()
+      ? `Subdir (e.g. ${sample}, ${sample}_ku) or full /dpc/... path`
+      : `子目录名（如 ${sample}、${sample}_ku）或完整 /dpc/... 路径`;
+  }
+}
+
+function renderProjectStorage(project, sshUser = "") {
   const section = $("#projectStorageSection");
   section.hidden = !project;
   if (!project) return;
   const dirs = project.dirs || [];
   const quotas = project.quotas || [];
+  const scanDirs = project.scan_dirs || [];
+  const userScans = project.user_scans || {};
+  const mount = project.mount || "/dpc";
+  const defaultQuotaGb = (Number(project.default_quota_tb) || 2) * 1024;
   const stamp = shortQuotaStamp(project.quota_updated_at);
   $("#projMount").textContent = stamp
-    ? t(`挂载点 ${project.mount} · 配额同步 ${stamp}`, `Mount ${project.mount} · Synced ${stamp}`)
-    : t(`挂载点 ${project.mount}`, `Mount ${project.mount}`);
+    ? t(`挂载点 ${mount} · 配额同步 ${stamp}`, `Mount ${mount} · Synced ${stamp}`)
+    : t(`挂载点 ${mount}`, `Mount ${mount}`);
+
+  const mergedProjects = [];
+  const seenNames = new Set();
+  for (const q of quotas) {
+    if (!q || !q.name || seenNames.has(q.name)) continue;
+    seenNames.add(q.name);
+    mergedProjects.push({
+      ...q,
+      path: q.path || `${mount}/${q.name}`,
+      hasQuota: true,
+    });
+  }
+  const mountPrefix = `${mount.replace(/\/+$/, "")}/`;
+  for (const dir of dirs) {
+    const cleanDir = String(dir || "").replace(/\/+$/, "");
+    if (!cleanDir.startsWith(mountPrefix)) continue;
+    const name = cleanDir.slice(mountPrefix.length);
+    if (!name || name.includes("/") || seenNames.has(name)) continue;
+    seenNames.add(name);
+    mergedProjects.push({
+      name,
+      path: cleanDir,
+      quota_gb: defaultQuotaGb,
+      used_gb: 0,
+      hasQuota: false,
+    });
+  }
+  for (const scanPath of scanDirs) {
+    const name = projectNameFromDpcPath(scanPath, mount);
+    if (!name || seenNames.has(name)) continue;
+    seenNames.add(name);
+    mergedProjects.push({
+      name,
+      path: `${mount.replace(/\/+$/, "")}/${name}`,
+      quota_gb: defaultQuotaGb,
+      used_gb: 0,
+      hasQuota: false,
+    });
+  }
+
+  syncProjectAddControls(mergedProjects, sshUser);
+
+  const anyProjectScanning = scanDirs.some((path) => Boolean(userScans[path]?.scanning));
+  const scanAllBtn = $("#scanAllProjectsBtn");
+  if (scanAllBtn) {
+    scanAllBtn.hidden = scanDirs.length < 2;
+    scanAllBtn.disabled = anyProjectScanning;
+    scanAllBtn.textContent = anyProjectScanning
+      ? t("扫描中…", "Scanning…")
+      : t("↻ 扫描全部目录", "↻ Scan All Dirs");
+  }
 
   const quotaListEl = $("#projQuotaList");
   if (quotaListEl) {
-    quotaListEl.hidden = quotas.length === 0;
-    if (quotas.length > 0) {
-      quotaListEl.innerHTML = quotas
-        .map((q) => {
-          const pct = Math.min(Math.max(Number(q.used_pct) || 0, 0), 100);
-          const level = pct >= 95 || q.over_soft ? "full" : pct >= 75 ? "warn" : "";
-          const usedText = formatQuotaLabel(q.used_label, q.used_gb);
-          const limitText = formatQuotaLabel(q.quota_label, q.quota_gb);
-          const softBadge = q.over_soft
+    quotaListEl.hidden = mergedProjects.length === 0;
+    if (mergedProjects.length > 0) {
+      quotaListEl.innerHTML = mergedProjects
+        .map((p) => {
+          const pct = p.hasQuota ? Math.min(Math.max(Number(p.used_pct) || 0, 0), 100) : 0;
+          const level = p.hasQuota ? (pct >= 95 || p.over_soft ? "full" : pct >= 75 ? "warn" : "") : "";
+          const softBadge = p.hasQuota && p.over_soft
             ? `<span class="project-soft-badge">${escapeHtml(
                 t(
-                  `超软配额 ${formatQuotaLabel(q.soft_quota_label)}`,
-                  `Over soft ${formatQuotaLabel(q.soft_quota_label)}`
+                  `超软配额 ${formatQuotaLabel(p.soft_quota_label)}`,
+                  `Over soft ${formatQuotaLabel(p.soft_quota_label)}`
                 )
               )}</span>`
             : "";
+          const metaHtml = p.hasQuota
+            ? `<div class="project-quota-meta">
+                <span>${escapeHtml(formatQuotaLabel(p.used_label, p.used_gb))} / ${escapeHtml(formatQuotaLabel(p.quota_label, p.quota_gb))}</span>
+                <strong class="project-quota-pct ${level}">${pct}%</strong>
+              </div>`
+            : `<div class="project-quota-meta">
+                <span class="small-muted">${escapeHtml(
+                  isEn() ? `Default quota ${formatTbText(project.default_quota_tb)}` : `默认配额 ${formatTbText(project.default_quota_tb)}`
+                )}</span>
+              </div>`;
+          const barHtml = p.hasQuota
+            ? `<div class="project-bar"><i class="${level}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></i></div>`
+            : "";
+          const projScanDirs = scanDirs.filter((d) => projectNameFromDpcPath(d, mount) === p.name);
+          const mySectionHtml = renderProjectUserSection(p, projScanDirs, userScans);
           return `<div class="project-quota-card ${level}">
             <div class="project-quota-head">
               <div class="project-quota-name">
-                <strong>${escapeHtml(q.name)}</strong>
-                <code>${escapeHtml(q.path || `${project.mount}/${q.name}`)}</code>
+                <strong>${escapeHtml(p.name)}</strong>
+                <code>${escapeHtml(p.path)}</code>
                 ${softBadge}
               </div>
-              <div class="project-quota-meta">
-                <span>${escapeHtml(usedText)} / ${escapeHtml(limitText)}</span>
-                <strong class="project-quota-pct ${level}">${pct}%</strong>
-              </div>
+              ${metaHtml}
             </div>
-            <div class="project-bar"><i class="${level}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></i></div>
+            ${barHtml}
+            ${mySectionHtml}
           </div>`;
         })
         .join("");
@@ -1513,12 +1806,12 @@ function renderProjectStorage(project) {
   if (noteEl) {
     noteEl.textContent = quotas.length > 0
       ? t(
-          "各项目配额来自集群 OceanStor 配额监控（约每 5 分钟同步一次）；右侧底层文件系统统计为整个 /dpc 池总计。",
-          "Per-project usage comes from the cluster OceanStor quota monitor (~5 min refresh); the volume bar reflects the entire /dpc pool."
+          "各项目总配额来自集群 OceanStor 监控（约每 5 分钟同步）；个人目录列表自动保存在本地配置中，点击「扫描」按需统计（单目录超时 120 秒）。",
+          "Project totals come from the cluster OceanStor quota monitor (~5 min refresh); added personal directories are saved locally and scanned on demand (120 s per entry)."
         )
       : t(
-          "单个项目的已用空间无法由普通用户查询：该存储没有用户可用的配额命令，du 也读不到其他成员的目录。",
-          I18N_EN["st.projNote"]
+          "单个项目的总已用空间无法由普通用户查询，但可手动添加你在 /dpc/<项目>/ 下的个人目录并按需扫描占用。",
+          "Whole-project usage cannot be queried without a cluster quota script, but you can add your own /dpc/<project>/... directories above and scan them on demand."
         );
   }
 }
@@ -1528,7 +1821,7 @@ function renderStoragePage() {
   const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
   const disconnText = t("未连接", "Disconnected");
   $("#storageDetailHealth")?.classList.toggle("disconnected", !isLive);
-  renderProjectStorage(isLive ? storage.project : null);
+  renderProjectStorage(isLive ? storage.project : null, storage.user || "");
   if (!isLive) {
     $("#stPageUsed").textContent = "—";
     $("#stPageUsedUnit").textContent = " GB";
@@ -2544,9 +2837,12 @@ async function fetchMetrics(showToast = false, force = false) {
     state.dataGen += 1;
     state.lastFetchAt = Date.now();
     render();
-    if (state.data.storage?.scanning) {
+    const isProjectScanning = Object.values(state.data.storage?.project?.user_scans || {}).some(
+      (item) => Boolean(item && item.scanning)
+    );
+    if (state.data.storage?.scanning || isProjectScanning) {
       clearTimeout(fetchMetrics.scanTimer);
-      fetchMetrics.scanTimer = setTimeout(() => fetchMetrics(false, false), 3500);
+      fetchMetrics.scanTimer = setTimeout(() => fetchMetrics(false, false), 3000);
     }
     if (state.data.cluster?.refreshing) {
       clearTimeout(fetchMetrics.swrTimer);
@@ -2575,6 +2871,123 @@ async function fetchMetrics(showToast = false, force = false) {
       state.manualFlightCount = Math.max(state.manualFlightCount - 1, 0);
       if (state.manualFlightCount === 0) setRefreshingUi(false);
     }
+  }
+}
+
+async function addProjectScanDir(event) {
+  event.preventDefault();
+  const prefixEl = $("#projAddPrefix");
+  const inputEl = $("#projAddInput");
+  const rawInput = (inputEl?.value || "").trim();
+  if (!rawInput) {
+    showToastMessage(t("请输入要添加的子目录名或完整路径", "Enter a subdirectory name or full /dpc/... path"), true);
+    inputEl?.focus();
+    return;
+  }
+  const prefix = prefixEl?.value || "__custom__";
+  let fullPath = rawInput;
+  if (!rawInput.startsWith("/")) {
+    if (prefix === "__custom__") {
+      showToastMessage(t("完整路径请以 /dpc/<项目>/<目录> 开头", "Full path must start with /dpc/<project>/<subdir>"), true);
+      inputEl?.focus();
+      return;
+    }
+    fullPath = `${prefix.replace(/\/+$/, "")}/${rawInput.replace(/^\/+/, "")}`;
+  }
+
+  try {
+    const response = await fetch("/api/storage/project-dirs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add", path: fullPath }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json();
+    if (!result.ok) {
+      showToastMessage(
+        result.error === "Directory must be under /dpc/<project>/<subdir>"
+          ? t("目录格式需为 /dpc/<项目名>/<子目录>", "Path must be under /dpc/<project>/<subdir>")
+          : result.error || t("添加目录失败", "Failed to add directory"),
+        true
+      );
+      return;
+    }
+    if (state.data?.storage?.project) {
+      state.data.storage.project.scan_dirs = result.scan_dirs || [];
+      if (result.user_scans) state.data.storage.project.user_scans = result.user_scans;
+    }
+    if (inputEl) inputEl.value = "";
+    renderStoragePage();
+    showToastMessage(
+      isEn()
+        ? `Added ${result.path} · click Scan to measure`
+        : `已添加 ${result.path}，点击「扫描」即可统计`
+    );
+  } catch (error) {
+    console.error(error);
+    showToastMessage(t("添加项目目录失败", "Failed to add project directory"), true);
+  }
+}
+
+async function removeProjectScanDir(dirPath) {
+  try {
+    const response = await fetch("/api/storage/project-dirs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "remove", path: dirPath }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json();
+    if (!result.ok) {
+      showToastMessage(result.error || t("移除目录失败", "Failed to remove directory"), true);
+      return;
+    }
+    state.expandedProjects.delete(dirPath);
+    if (state.data?.storage?.project) {
+      state.data.storage.project.scan_dirs = result.scan_dirs || [];
+      state.data.storage.project.user_scans = result.user_scans || {};
+    }
+    renderStoragePage();
+    showToastMessage(isEn() ? `Removed ${dirPath}` : `已移除 ${dirPath}`);
+  } catch (error) {
+    console.error(error);
+    showToastMessage(t("移除项目目录失败", "Failed to remove project directory"), true);
+  }
+}
+
+async function triggerProjectScan(targetPath = "all") {
+  try {
+    const response = await fetch("/api/storage/scan-project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: targetPath }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json();
+    if (!result.ok) {
+      showToastMessage(result.error || t("无法启动项目目录扫描", "Failed to start project directory scan"), true);
+      return;
+    }
+    if (state.data?.storage?.project) {
+      if (result.scan_dirs) state.data.storage.project.scan_dirs = result.scan_dirs;
+      if (result.user_scans) state.data.storage.project.user_scans = result.user_scans;
+    }
+    for (const scannedPath of result.paths || []) {
+      state.expandedProjects.add(scannedPath);
+    }
+    renderStoragePage();
+    showToastMessage(
+      targetPath === "all"
+        ? t("已开始扫描全部已添加的项目目录…", "Started scanning all added project directories…")
+        : isEn()
+          ? `Started scanning ${targetPath}…`
+          : `已开始扫描 ${targetPath}…`
+    );
+    clearTimeout(fetchMetrics.scanTimer);
+    fetchMetrics.scanTimer = setTimeout(() => fetchMetrics(false, false), 2500);
+  } catch (error) {
+    console.error(error);
+    showToastMessage(t("触发项目目录扫描失败", "Failed to trigger project directory scan"), true);
   }
 }
 
@@ -2904,6 +3317,43 @@ function bindEvents() {
   $("#rescanStorageBtn")?.addEventListener("click", () => {
     showToastMessage(t("已触发主目录空间重新扫描…", "Triggered home directory rescan…"));
     fetchMetrics(true, true);
+  });
+
+  $("#scanAllProjectsBtn")?.addEventListener("click", () => {
+    triggerProjectScan("all");
+  });
+
+  $("#projAddForm")?.addEventListener("submit", addProjectScanDir);
+
+  $("#projectStorageSection")?.addEventListener("click", (event) => {
+    const scanBtn = event.target.closest("[data-scan-path]");
+    if (scanBtn && !scanBtn.disabled) {
+      triggerProjectScan(scanBtn.dataset.scanPath);
+      return;
+    }
+    const removeBtn = event.target.closest("[data-remove-path]");
+    if (removeBtn) {
+      removeProjectScanDir(removeBtn.dataset.removePath);
+      return;
+    }
+    const quickAddBtn = event.target.closest("[data-quick-add-prefix]");
+    if (quickAddBtn) {
+      const prefixEl = $("#projAddPrefix");
+      const inputEl = $("#projAddInput");
+      if (prefixEl && [...prefixEl.options].some((o) => o.value === quickAddBtn.dataset.quickAddPrefix)) {
+        prefixEl.value = quickAddBtn.dataset.quickAddPrefix;
+      }
+      inputEl?.focus();
+      inputEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    const toggleBtn = event.target.closest("[data-toggle-project]");
+    if (toggleBtn) {
+      const key = toggleBtn.dataset.toggleProject;
+      if (state.expandedProjects.has(key)) state.expandedProjects.delete(key);
+      else state.expandedProjects.add(key);
+      renderStoragePage();
+    }
   });
 
   $("#refreshButton").addEventListener("click", () => fetchMetrics(true, true));

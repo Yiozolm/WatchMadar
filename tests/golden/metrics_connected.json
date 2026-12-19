@@ -3286,7 +3286,9 @@
      "used_pct": 95,
      "used_tb": 1.9
     }
-   ]
+   ],
+   "scan_dirs": [],
+   "user_scans": {}
   },
   "quota_source": "cluster_quota",
   "quota_tb": 0.048828,

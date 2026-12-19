@@ -6,6 +6,8 @@
 ``GET /health``            liveness check
 ``GET/POST /api/settings`` read / save the collector settings
 ``POST /api/test-connection``  try unsaved SSH settings once
+``POST /api/storage/project-dirs``  add / remove user-configured ``/dpc/...`` scan directories
+``POST /api/storage/scan-project``  trigger on-demand ``du`` scan of configured ``/dpc/...`` directories
 =========================  ==================================================
 
 It binds 127.0.0.1 by default. POST bodies must be ``application/json``: a
@@ -27,7 +29,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import paths
-from .collector import load_metrics_response, update_settings
+from .collector import (
+    add_project_scan_dir,
+    load_metrics_response,
+    remove_project_scan_dir,
+    trigger_project_du_scan,
+    update_settings,
+)
 from .settings import get_settings
 from .ssh import test_connection
 
@@ -233,6 +241,49 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             if body is None:
                 return
             raw = json.dumps(test_connection(body), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+        if path == "/api/storage/project-dirs":
+            body = self._read_json_body()
+            if body is None:
+                return
+            action = body.get("action")
+            target_path = body.get("path")
+            if action == "add" and isinstance(target_path, str):
+                result = add_project_scan_dir(target_path)
+            elif action == "remove" and isinstance(target_path, str):
+                result = remove_project_scan_dir(target_path)
+            else:
+                result = {"ok": False, "error": "action must be 'add' or 'remove' with a string path"}
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+        if path == "/api/storage/scan-project":
+            body = self._read_json_body()
+            if body is None:
+                return
+            target = body.get("path", "all")
+            if target is None:
+                target = "all"
+            if not isinstance(target, str):
+                result = {"ok": False, "error": "path must be a string"}
+            else:
+                result = trigger_project_du_scan(target)
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
             data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
             self._write_bytes(
                 data,

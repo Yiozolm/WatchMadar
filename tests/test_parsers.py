@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core"))
 
-from watchmadar import collector, remote, slurm, storage  # noqa: E402
+from watchmadar import collector, remote, settings, slurm, storage  # noqa: E402
 
 DATA = ROOT / "tests" / "fake_cluster" / "data"
 
@@ -263,6 +266,187 @@ class StorageTest(unittest.TestCase):
             collector._DU_CACHE.update(saved_du)
             collector._QUOTA_CACHE.update(saved_quota)
 
+    def test_normalize_project_scan_path(self):
+        self.assertEqual(
+            storage.normalize_project_scan_path("/dpc/kuex0095/100069958_ku/"),
+            "/dpc/kuex0095/100069958_ku",
+        )
+        self.assertEqual(
+            storage.normalize_project_scan_path("  /dpc/teach0030/100069958  "),
+            "/dpc/teach0030/100069958",
+        )
+        self.assertEqual(
+            storage.normalize_project_scan_path("/dpc/kuex0095/team/exp 01"),
+            "/dpc/kuex0095/team/exp 01",
+        )
+        self.assertEqual(storage.project_name_from_path("/dpc/kuex0095/100069958_ku"), "kuex0095")
+        for bad in (
+            "",
+            "/home/alice",
+            "/dpc",
+            "/dpc/",
+            "/dpc/kuex0095",
+            "/dpc/kuex0095/",
+            "/dpc/kuex0095/..",
+            "/dpc/../etc/passwd",
+            "/dpc/kuex0095/a;id",
+            "/dpc/kuex0095/$(whoami)",
+            "/dpc/-bad/dir",
+            "/dpc/kuex0095/-flag",
+            "/dpc/kuex0095/a\\b",
+        ):
+            self.assertIsNone(storage.normalize_project_scan_path(bad), bad)
+
+    def test_parse_project_du_output_normal_and_other_rollup(self):
+        lines = ["USER_PATH|/dpc/kuex0095/100069958_ku", "EXISTS|yes", "USER_DIRS|"]
+        for i in range(12):
+            kb = (12 - i) * 1024 * 1024  # 12 GiB down to 1 GiB
+            lines.append(f"{kb}\t/dpc/kuex0095/100069958_ku/dir_{i:02d}")
+        parsed = storage.parse_project_du_output("\n".join(lines), target_path="/dpc/kuex0095/100069958_ku")
+        self.assertTrue(parsed["exists"])
+        self.assertEqual(parsed["error"], "")
+        self.assertEqual(parsed["project"], "kuex0095")
+        self.assertEqual(parsed["path"], "/dpc/kuex0095/100069958_ku")
+        self.assertEqual(parsed["subdir_count"], 12)
+        self.assertEqual(len(parsed["subdirs"]), 10)
+        self.assertEqual(parsed["other_count"], 2)
+        self.assertAlmostEqual(parsed["other_gb"], 3.0, places=3)
+        self.assertAlmostEqual(parsed["used_gb"], 78.0, places=3)
+        self.assertEqual(parsed["subdirs"][0]["name"], "dir_00")
+        self.assertAlmostEqual(parsed["subdirs"][0]["used_gb"], 12.0, places=3)
+
+    def test_parse_project_du_output_missing_unreadable_empty_and_timeouts(self):
+        missing = storage.parse_project_du_output(
+            "USER_PATH|/dpc/teach0030/100069958\nEXISTS|no\n",
+            target_path="/dpc/teach0030/100069958",
+        )
+        self.assertFalse(missing["exists"])
+        self.assertEqual(missing["error"], "")
+        self.assertEqual(missing["used_gb"], 0.0)
+
+        unreadable = storage.parse_project_du_output(
+            "USER_PATH|/dpc/kuex0095/100069958_ku\nEXISTS|unreadable\n",
+            target_path="/dpc/kuex0095/100069958_ku",
+        )
+        self.assertTrue(unreadable["exists"])
+        self.assertEqual(unreadable["error"], "permission_denied")
+
+        empty = storage.parse_project_du_output(
+            "USER_PATH|/dpc/kuex0095/100069958_ku\nEXISTS|yes\nUSER_DIRS|\n",
+            target_path="/dpc/kuex0095/100069958_ku",
+        )
+        self.assertTrue(empty["exists"])
+        self.assertEqual(empty["used_gb"], 0.0)
+        self.assertEqual(empty["subdirs"], [])
+
+        partial = storage.parse_project_du_output(
+            "USER_PATH|/dpc/kuex0095/100069958_ku\nEXISTS|yes\nUSER_DIRS|\n"
+            "2097152\t/dpc/kuex0095/100069958_ku/checkpoints\n"
+            "TIMEOUT\t/dpc/kuex0095/100069958_ku/huge_dataset\n",
+            target_path="/dpc/kuex0095/100069958_ku",
+            truncated=True,
+        )
+        self.assertTrue(partial["exists"])
+        self.assertTrue(partial["truncated"])
+        self.assertEqual(partial["timed_out_dirs"], ["huge_dataset"])
+        self.assertAlmostEqual(partial["used_gb"], 2.0, places=3)
+
+    def test_trigger_project_du_scan_and_cache_sync(self):
+        saved_cache = dict(collector._CACHE)
+        saved_init = dict(collector._INIT_FS_CACHE)
+        saved_quota = dict(collector._QUOTA_CACHE)
+        saved_proj = dict(collector._PROJECT_DU_CACHE)
+        saved_ver = collector._PROJECT_DU_VER
+        saved_dirs = list(settings.CURRENT.project_scan_dirs)
+        tmp_settings = Path(tempfile.mkdtemp()) / "settings.local.json"
+        try:
+            collector._PROJECT_DU_CACHE.clear()
+            settings.CURRENT.project_scan_dirs = []
+            collector._CACHE.update({"payload": None, "du_state": None})
+            disconnected = collector.trigger_project_du_scan("all")
+            self.assertFalse(disconnected["ok"])
+
+            df_proj = storage.parse_df_line(fixture("df_dpc.txt"), "/dpc")
+            collector._INIT_FS_CACHE.update({
+                "initialized": True,
+                "user": "100069958",
+                "home_path": "/home/100069958",
+                "df_home": storage.parse_df_line(fixture("df_home.txt"), "/home/100069958"),
+                "df_project": df_proj,
+                "project_dirs": ["/dpc/kuex0095", "/dpc/teach0030"],
+                "project": storage.build_project_storage(df_proj, ["/dpc/kuex0095", "/dpc/teach0030"]),
+            })
+            collector._QUOTA_CACHE.update({"at": time.monotonic(), "home": None, "projects": [], "updated_at": ""})
+            collector._CACHE.update({
+                "at": time.monotonic(),
+                "du_state": collector._current_du_state(),
+                "payload": {
+                    "cluster": {"connected": True, "storage_used_tb": 0.0, "storage_total_tb": 0.0},
+                    "storage": {
+                        "user": "100069958",
+                        "home_path": "/home/100069958",
+                        "mount": "/home",
+                        "project": collector._INIT_FS_CACHE["project"],
+                    },
+                },
+            })
+
+            target_a = "/dpc/kuex0095/100069958_ku"
+            target_b = "/dpc/teach0030/100069958"
+            with mock.patch.object(settings, "_settings_file", tmp_settings):
+                self.assertFalse(collector.add_project_scan_dir("/dpc/kuex0095")["ok"])
+                self.assertFalse(collector.add_project_scan_dir("/etc/passwd")["ok"])
+                added_a = collector.add_project_scan_dir(target_a + "/")
+                added_b = collector.add_project_scan_dir(target_b)
+                self.assertTrue(added_a["ok"])
+                self.assertTrue(added_b["ok"])
+                self.assertEqual(added_b["scan_dirs"], [target_a, target_b])
+
+                self.assertFalse(collector.trigger_project_du_scan("/dpc/kuex0095/not_added")["ok"])
+
+                fake_output = (
+                    f"USER_PATH|{target_a}\nEXISTS|yes\nUSER_DIRS|\n"
+                    f"5242880\t{target_a}/datasets\n"
+                    f"1048576\t{target_a}/.cache\n"
+                )
+                with mock.patch.object(collector, "run_remote", return_value=fake_output) as run_mock:
+                    res = collector.trigger_project_du_scan(target_a)
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["paths"], [target_a])
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        with collector._PROJECT_DU_LOCK:
+                            entry = collector._PROJECT_DU_CACHE.get(target_a)
+                            if entry and not entry["scanning"]:
+                                break
+                        time.sleep(0.02)
+                    run_mock.assert_called_once()
+
+                with collector._CACHE_LOCK:
+                    collector._sync_cache_du_locked()
+                    proj_payload = collector._CACHE["payload"]["storage"]["project"]
+                self.assertEqual(proj_payload["scan_dirs"], [target_a, target_b])
+                synced = proj_payload["user_scans"][target_a]
+                self.assertFalse(synced["scanning"])
+                self.assertTrue(synced["scanned"])
+                self.assertTrue(synced["exists"])
+                self.assertAlmostEqual(synced["used_gb"], 6.0, places=3)
+                self.assertEqual([s["name"] for s in synced["subdirs"]], ["datasets", ".cache"])
+                self.assertTrue(synced["scanned_at"])
+
+                removed = collector.remove_project_scan_dir(target_a)
+                self.assertTrue(removed["ok"])
+                self.assertEqual(removed["scan_dirs"], [target_b])
+                self.assertNotIn(target_a, removed["user_scans"])
+        finally:
+            collector._CACHE.update(saved_cache)
+            collector._INIT_FS_CACHE.update(saved_init)
+            collector._QUOTA_CACHE.update(saved_quota)
+            collector._PROJECT_DU_CACHE.clear()
+            collector._PROJECT_DU_CACHE.update(saved_proj)
+            collector._PROJECT_DU_VER = saved_ver
+            settings.CURRENT.project_scan_dirs = saved_dirs
+
 
 class RemoteCommandTest(unittest.TestCase):
     def test_static_and_storage_queries_are_optional(self):
@@ -289,6 +473,26 @@ class RemoteCommandTest(unittest.TestCase):
         self.assertIn(") &", remote.DU_COMMAND)
         self.assertIn("TIMEOUT", remote.DU_COMMAND)
         self.assertIn("wait;", remote.DU_COMMAND)
+
+    def test_project_du_command_validates_and_quotes_path(self):
+        cmd = remote.build_project_du_command("/dpc/kuex0095/100069958_ku/")
+        self.assertNotIn("&)", cmd)
+        self.assertIn(") &", cmd)
+        self.assertIn("EXISTS|no", cmd)
+        self.assertIn("EXISTS|unreadable", cmd)
+        self.assertIn("EXISTS|yes", cmd)
+        self.assertIn("USER_DIRS|", cmd)
+        self.assertIn("TIMEOUT", cmd)
+        self.assertIn("madar_p=/dpc/kuex0095/100069958_ku;", cmd)
+        self.assertIn("-ge 6", cmd)
+        self.assertTrue(cmd.endswith("; true"))
+
+        spaced = remote.build_project_du_command("/dpc/kuex0095/my data")
+        self.assertIn("madar_p='/dpc/kuex0095/my data';", spaced)
+
+        for bad in ("", "/dpc", "/dpc/kuex0095", "/dpc/kuex0095/..", "/home/alice", "/dpc/kuex0095/a;id"):
+            with self.assertRaises(ValueError):
+                remote.build_project_du_command(bad)
 
     def test_split_sections(self):
         raw = "noise\n__MADAR_NODES__\nNodeName=a\n__MADAR_QOS__\nnormal|0|||\n\n__MADAR_QUOTA__\nUser Home disk usage: [] 10% (5.0G out of 50.0G)\n"
