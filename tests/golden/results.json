@@ -73,21 +73,21 @@
   "/": {
    "cache_control": "no-cache",
    "content_type": "text/html; charset=utf-8",
-   "etag": "\"f9e5da8c06d1e7bd\"",
+   "etag": "\"e475d4ce1cbbf532\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "f9e5da8c06d1e7bd2465d11df80d9edad569806f30bb45a940810b524bc1cb7e",
+   "sha256": "e475d4ce1cbbf532b649d0604249551b56dd9cb54470eb53f79b2160272aa1d2",
    "status": 200
   },
   "/app.js": {
    "cache_control": "no-cache",
    "content_type": "application/javascript; charset=utf-8",
-   "etag": "\"719b21fbc58309b2\"",
+   "etag": "\"311980d91d603d71\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "719b21fbc58309b22a2384a8f18a1e0824152470317ee1e1aa107ec79c25b22c",
+   "sha256": "311980d91d603d712dac1f58bd9a1e6429f52dc63f496814f96e914bb111dcfb",
    "status": 200
   },
   "/favicon.ico": {
@@ -102,11 +102,11 @@
   "/index.html": {
    "cache_control": "no-cache",
    "content_type": "text/html; charset=utf-8",
-   "etag": "\"f9e5da8c06d1e7bd\"",
+   "etag": "\"e475d4ce1cbbf532\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "f9e5da8c06d1e7bd2465d11df80d9edad569806f30bb45a940810b524bc1cb7e",
+   "sha256": "e475d4ce1cbbf532b649d0604249551b56dd9cb54470eb53f79b2160272aa1d2",
    "status": 200
   },
   "/logo.png": {
@@ -128,11 +128,11 @@
   "/styles.css": {
    "cache_control": "no-cache",
    "content_type": "text/css; charset=utf-8",
-   "etag": "\"fa0f80c32d78f4cc\"",
+   "etag": "\"5f063de0b70b24e6\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "fa0f80c32d78f4cc5467a7a9597d9f59a491a1a3e30f7c161aa1e58a25f7ac37",
+   "sha256": "5f063de0b70b24e66d6445696ac76e35a65e843ad271bf0e44686b0bd353d97e",
    "status": 200
   }
  },

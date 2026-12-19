@@ -589,14 +589,40 @@ function utilClass(util) {
   return util >= 70 ? "" : util >= 30 ? "mid" : "low";
 }
 
+function formatProbeMeta(cluster) {
+  const ms = Number(cluster?.probe_ms);
+  if (Number.isFinite(ms) && ms > 0) {
+    const latency = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+    return isEn() ? `SSH ${latency}` : `探测 ${latency}`;
+  }
+  return cluster?.connected ? "SSH live" : t("点击配置", "Configure SSH");
+}
+
 function renderSpark() {
   const el = $("#utilSpark");
   if (!el) return;
-  const values = [45, 53, 50, 68, 57, 71, 66, 77, 67, 79, 74, 83];
-  const max = 90,
-    min = 35;
-  const points = values.map((v, i) => `${(i / (values.length - 1)) * 100},${28 - ((v - min) / (max - min)) * 23}`).join(" ");
-  el.innerHTML = `<svg viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${points}" fill="none" stroke="#5fa9ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="${points} 100,30 0,30" fill="url(#sparkFill)" stroke="none" opacity=".25"/><defs><linearGradient id="sparkFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#5fa9ff"/><stop offset="1" stop-color="#5fa9ff" stop-opacity="0"/></linearGradient></defs></svg>`;
+  const cluster = state.data?.cluster;
+  if (!cluster?.connected) {
+    el.innerHTML = "";
+    return;
+  }
+  const rawHistory = Array.isArray(cluster.util_history) && cluster.util_history.length
+    ? cluster.util_history.map((v) => Math.max(0, Math.min(100, Number(v) || 0)))
+    : [Math.max(0, Math.min(100, Number(cluster.gpu_utilization) || 0))];
+  const values = rawHistory.length === 1 ? [rawHistory[0], rawHistory[0]] : rawHistory;
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  const span = Math.max(rawMax - rawMin, 24);
+  const mid = (rawMin + rawMax) / 2;
+  const min = Math.max(0, mid - span / 2);
+  const max = Math.min(100, min + span);
+  const denom = Math.max(max - min, 1);
+  const latest = rawHistory[rawHistory.length - 1];
+  const stroke = latest >= 85 ? "var(--orange)" : latest >= 40 ? "#5fa9ff" : "var(--green)";
+  const points = values
+    .map((v, i) => `${((i / (values.length - 1)) * 100).toFixed(1)},${(27 - ((v - min) / denom) * 22).toFixed(1)}`)
+    .join(" ");
+  el.innerHTML = `<svg viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${points}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="${points} 100,30 0,30" fill="url(#sparkFill)" stroke="none" opacity=".24"/><defs><linearGradient id="sparkFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${stroke}"/><stop offset="1" stop-color="${stroke}" stop-opacity="0"/></linearGradient></defs></svg>`;
 }
 
 const DISCONNECTED_DATA = {
@@ -607,6 +633,8 @@ const DISCONNECTED_DATA = {
     data_source: "disconnected",
     data_error: "无法连接到采集服务",
     uptime: "—",
+    probe_ms: null,
+    util_history: [],
     last_updated: null,
     gpu_total: 0,
     gpu_online: 0,
@@ -783,8 +811,11 @@ function renderGlobalChrome() {
     $("#jobNavCount").textContent = "—";
     $("#priorityNavBadge").textContent = "—";
     $("#lastUpdated").textContent = disconnText;
-    $("#uptime").textContent = "—";
+    $("#uptime").textContent = t("点击配置", "Configure SSH");
     $("#clusterStatus").textContent = disconnText;
+    if ($("#clusterBadge")) {
+      $("#clusterBadge").title = t("未连接集群，点击前往采集设置", "Disconnected; click to open SSH collector settings");
+    }
     return;
   }
 
@@ -807,7 +838,10 @@ function renderGlobalChrome() {
   $("#priorityNavBadge").textContent = myPrio ? `${myPrio}` : "—";
   $("#storageNavCount").textContent = isInitialScan ? "…" : `${Math.round(usedQuotaPct)}%`;
   $("#lastUpdated").textContent = formatTime(cluster.last_updated);
-  $("#uptime").textContent = cluster.uptime;
+  $("#uptime").textContent = formatProbeMeta(cluster);
+  if ($("#clusterBadge")) {
+    $("#clusterBadge").title = t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
+  }
   $("#clusterStatus").textContent =
     maintCount > 0
       ? isEn()
@@ -1125,7 +1159,10 @@ function renderStatsAndOverview() {
   }
 
   $("#lastUpdated").textContent = formatTime(cluster.last_updated);
-  $("#uptime").textContent = cluster.uptime;
+  $("#uptime").textContent = formatProbeMeta(cluster);
+  if ($("#clusterBadge")) {
+    $("#clusterBadge").title = t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
+  }
   $("#clusterStatus").textContent =
     maintCount > 0
       ? isEn()
@@ -2674,6 +2711,17 @@ function bindEvents() {
     const viewBtn = event.target.closest("[data-view]");
     if (viewBtn) {
       setView(viewBtn.dataset.view);
+    }
+  });
+
+  $("#clusterBadge")?.addEventListener("click", () => {
+    const isLive = Boolean(state.data?.cluster?.connected && state.data?.cluster?.data_source === "ssh");
+    setView(isLive ? "gpu" : "settings");
+  });
+  $("#clusterBadge")?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      $("#clusterBadge")?.click();
     }
   });
 

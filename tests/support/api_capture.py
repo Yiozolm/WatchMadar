@@ -61,7 +61,9 @@ def post_json(base: str, path: str, payload: dict):
 
 def normalize_metrics(payload: dict) -> dict:
     payload = json.loads(json.dumps(payload))
-    payload.get("cluster", {}).pop("last_updated", None)
+    cluster = payload.get("cluster", {})
+    cluster.pop("last_updated", None)
+    cluster.pop("probe_ms", None)
     return payload
 
 

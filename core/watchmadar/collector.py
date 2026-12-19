@@ -20,6 +20,7 @@ import json
 import subprocess
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from . import remote, settings
@@ -62,6 +63,8 @@ _CACHE_STALE_TTL = 180.0
 # Bumped when the connection settings change, so a probe that started
 # before the change cannot store its (other account's) result.
 _CACHE_GEN = 0
+_UTIL_HISTORY_LIMIT = 24
+_UTIL_HISTORY: deque[int] = deque(maxlen=_UTIL_HISTORY_LIMIT)
 
 
 def _connected_cache_ttl() -> float:
@@ -81,6 +84,8 @@ def disconnected_payload(error: str = "") -> dict:
             "data_source": "disconnected",
             "data_error": error,
             "uptime": "—",
+            "probe_ms": None,
+            "util_history": [],
             "last_updated": None,
             "refresh_seconds": 10,
             "gpu_total": 0,
@@ -396,7 +401,9 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         need_quota=need_quota,
     )
 
+    probe_started = time.monotonic()
     raw = run_remote(probe_command, timeout=max(settings.CURRENT.ssh_timeout, 20))
+    probe_ms = max(round((time.monotonic() - probe_started) * 1000), 1)
     sections = remote.split_sections(raw)
 
     if need_static:
@@ -474,6 +481,10 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         for node in nodes
         if node["mode"] in {"down", "drain", "reserved", "restricted"}
     ]
+    gpu_utilization = round(allocated_gpus / online_gpus * 100) if online_gpus else 0
+    with _CACHE_LOCK:
+        _UTIL_HISTORY.append(gpu_utilization)
+        util_history = list(_UTIL_HISTORY)
     return {
         "cluster": {
             "name": "Madar HPC",
@@ -483,6 +494,8 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
             "metric_mode": "slurm_allocation",
             "metric_note": "GPU 占用来自 Slurm 分配；登录节点不允许直接读取计算节点 NVML。",
             "uptime": "—",
+            "probe_ms": probe_ms,
+            "util_history": util_history,
             "last_updated": datetime.now(timezone.utc).isoformat(),
             "refresh_seconds": 60,
             "gpu_total": total_gpus,
@@ -493,7 +506,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
             "gpu_idle": idle_gpus,
             "gpu_stranded": stranded_gpus,
             "maintenance_nodes": maintenance_nodes,
-            "gpu_utilization": round(allocated_gpus / online_gpus * 100) if online_gpus else 0,
+            "gpu_utilization": gpu_utilization,
             "active_jobs": active_jobs,
             "queued_jobs": queued_jobs,
             "storage_used_tb": storage["used_tb"],
@@ -521,6 +534,7 @@ def update_settings(data: dict) -> dict:
             })
             _STATIC_SLURM_CACHE.update({"at": 0.0, "partitions": "", "prio_cfg": "", "qos": [], "my_qos": [], "assoc": ""})
             _INIT_FS_CACHE.update({"initialized": False, "user": "", "home_path": "~", "df_home": None, "df_project": None, "project_dirs": [], "project": None})
+            _UTIL_HISTORY.clear()
         save_error = settings.save_settings()
     if connection_changed:
         with _DU_LOCK:

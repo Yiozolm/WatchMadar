@@ -66,6 +66,13 @@ class SettingsValidationTest(unittest.TestCase):
         settings.apply_settings({"refresh_ms": 0})
         self.assertEqual(collector._connected_cache_ttl(), 50.0)
 
+    def test_disconnected_payload_includes_empty_history_and_null_probe_ms(self):
+        from watchmadar import collector
+
+        disc = collector.disconnected_payload("err")
+        self.assertIsNone(disc["cluster"]["probe_ms"])
+        self.assertEqual(disc["cluster"]["util_history"], [])
+
 
 class PlatformPathsTest(unittest.TestCase):
     def test_data_dirs(self):

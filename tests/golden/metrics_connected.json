@@ -45,7 +45,10 @@
   "status": "healthy",
   "storage_total_tb": 0.048828,
   "storage_used_tb": 0.037891,
-  "uptime": "—"
+  "uptime": "—",
+  "util_history": [
+   45
+  ]
  },
  "gpus": [
   {

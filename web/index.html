@@ -8,7 +8,7 @@
     <link rel="icon" type="image/png" href="logo.png" />
     <link rel="shortcut icon" type="image/png" href="logo.png" />
     <link rel="apple-touch-icon" href="logo.png" />
-    <link rel="stylesheet" href="styles.css?v=14" />
+    <link rel="stylesheet" href="styles.css?v=15" />
   </head>
   <body>
     <div class="app-shell">
@@ -52,10 +52,10 @@
             <h1 id="pageHeading">你好，<span id="greetingUser">User</span> <small>✦</small></h1>
             <p class="subtitle" id="pageSubtitle">一眼掌握集群算力与 SSH 用户目录空间的整体实时状态。</p>
           </div>
-          <div class="cluster-badge" id="clusterBadge">
+          <div class="cluster-badge" id="clusterBadge" role="button" tabindex="0">
             <div class="pulse"></div>
-            <div><strong>Madar Cluster</strong><span><b id="clusterStatus">未连接</b> · uptime <span id="uptime">—</span></span></div>
-            <span class="chevron">⌄</span>
+            <div><strong>Madar Cluster</strong><span><b id="clusterStatus">未连接</b> · <span id="uptime">—</span></span></div>
+            <span class="chevron">→</span>
           </div>
         </section>
 
@@ -796,6 +796,6 @@
         </footer>
       </main>
     </div>
-    <script src="app.js?v=12"></script>
+    <script src="app.js?v=13"></script>
   </body>
 </html>

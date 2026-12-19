@@ -18,7 +18,8 @@
   "status": "disconnected",
   "storage_total_tb": 0.0,
   "storage_used_tb": 0.0,
-  "uptime": "—"
+  "uptime": "—",
+  "util_history": []
  },
  "gpus": [],
  "jobs": [],
