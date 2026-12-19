@@ -40,6 +40,7 @@
   "metric_mode": "slurm_allocation",
   "metric_note": "GPU 占用来自 Slurm 分配；登录节点不允许直接读取计算节点 NVML。",
   "name": "Madar HPC",
+  "next_gpu_free_seconds": 17271,
   "queued_jobs": 12,
   "refresh_seconds": 60,
   "status": "healthy",
@@ -53,6 +54,7 @@
  "gpus": [
   {
    "id": "gpu-01 / GPU 01",
+   "job_id": "4815160",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -63,6 +65,7 @@
    "power": null,
    "power_limit": null,
    "process": "llama-ft-lora",
+   "remaining_seconds": 164776,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -72,6 +75,7 @@
   },
   {
    "id": "gpu-01 / GPU 02",
+   "job_id": "4815160",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -82,6 +86,7 @@
    "power": null,
    "power_limit": null,
    "process": "llama-ft-lora",
+   "remaining_seconds": 164776,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -91,6 +96,7 @@
   },
   {
    "id": "gpu-01 / GPU 03",
+   "job_id": "4815800_1",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -101,6 +107,7 @@
    "power": null,
    "power_limit": null,
    "process": "hp-sweep",
+   "remaining_seconds": 40070,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -110,6 +117,7 @@
   },
   {
    "id": "gpu-01 / GPU 04",
+   "job_id": "4815201",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -120,6 +128,7 @@
    "power": null,
    "power_limit": null,
    "process": "vit-pretrain",
+   "remaining_seconds": 220738,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -129,6 +138,7 @@
   },
   {
    "id": "gpu-01 / GPU 05",
+   "job_id": "4815201",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -139,6 +149,7 @@
    "power": null,
    "power_limit": null,
    "process": "vit-pretrain",
+   "remaining_seconds": 220738,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -148,6 +159,7 @@
   },
   {
    "id": "gpu-01 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -158,6 +170,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -167,6 +180,7 @@
   },
   {
    "id": "gpu-01 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -177,6 +191,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -186,6 +201,7 @@
   },
   {
    "id": "gpu-01 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -196,6 +212,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -205,6 +222,7 @@
   },
   {
    "id": "gpu-02 / GPU 01",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -215,6 +233,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -224,6 +243,7 @@
   },
   {
    "id": "gpu-02 / GPU 02",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -234,6 +254,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -243,6 +264,7 @@
   },
   {
    "id": "gpu-02 / GPU 03",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -253,6 +275,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -262,6 +285,7 @@
   },
   {
    "id": "gpu-02 / GPU 04",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -272,6 +296,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -281,6 +306,7 @@
   },
   {
    "id": "gpu-02 / GPU 05",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -291,6 +317,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -300,6 +327,7 @@
   },
   {
    "id": "gpu-02 / GPU 06",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -310,6 +338,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -319,6 +348,7 @@
   },
   {
    "id": "gpu-02 / GPU 07",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -329,6 +359,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -338,6 +369,7 @@
   },
   {
    "id": "gpu-02 / GPU 08",
+   "job_id": "4815310",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -348,6 +380,7 @@
    "power": null,
    "power_limit": null,
    "process": "diffusion-train",
+   "remaining_seconds": 46481,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -357,6 +390,7 @@
   },
   {
    "id": "gpu-03 / GPU 01",
+   "job_id": "4815403",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -367,6 +401,7 @@
    "power": null,
    "power_limit": null,
    "process": "rl-agent",
+   "remaining_seconds": 65730,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -376,6 +411,7 @@
   },
   {
    "id": "gpu-03 / GPU 02",
+   "job_id": "4815403",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -386,6 +422,7 @@
    "power": null,
    "power_limit": null,
    "process": "rl-agent",
+   "remaining_seconds": 65730,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -395,6 +432,7 @@
   },
   {
    "id": "gpu-03 / GPU 03",
+   "job_id": "4815403",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -405,6 +443,7 @@
    "power": null,
    "power_limit": null,
    "process": "rl-agent",
+   "remaining_seconds": 65730,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -414,6 +453,7 @@
   },
   {
    "id": "gpu-03 / GPU 04",
+   "job_id": "4815402",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -424,6 +464,7 @@
    "power": null,
    "power_limit": null,
    "process": "jupyter",
+   "remaining_seconds": 17271,
    "status": "busy",
    "substatus": "normal",
    "temperature": null,
@@ -433,6 +474,7 @@
   },
   {
    "id": "gpu-03 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -443,6 +485,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -452,6 +495,7 @@
   },
   {
    "id": "gpu-03 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -462,6 +506,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -471,6 +516,7 @@
   },
   {
    "id": "gpu-03 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -481,6 +527,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -490,6 +537,7 @@
   },
   {
    "id": "gpu-03 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -500,6 +548,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -509,6 +558,7 @@
   },
   {
    "id": "gpu-04 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -519,6 +569,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -528,6 +579,7 @@
   },
   {
    "id": "gpu-04 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -538,6 +590,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -547,6 +600,7 @@
   },
   {
    "id": "gpu-04 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -557,6 +611,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -566,6 +621,7 @@
   },
   {
    "id": "gpu-04 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -576,6 +632,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -585,6 +642,7 @@
   },
   {
    "id": "gpu-04 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -595,6 +653,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -604,6 +663,7 @@
   },
   {
    "id": "gpu-04 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -614,6 +674,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -623,6 +684,7 @@
   },
   {
    "id": "gpu-04 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -633,6 +695,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -642,6 +705,7 @@
   },
   {
    "id": "gpu-04 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -652,6 +716,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available (已预排期)",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "planned",
    "temperature": null,
@@ -661,6 +726,7 @@
   },
   {
    "id": "gpu-05 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -671,6 +737,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -680,6 +747,7 @@
   },
   {
    "id": "gpu-05 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -690,6 +758,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -699,6 +768,7 @@
   },
   {
    "id": "gpu-05 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -709,6 +779,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -718,6 +789,7 @@
   },
   {
    "id": "gpu-05 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -728,6 +800,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -737,6 +810,7 @@
   },
   {
    "id": "gpu-05 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -747,6 +821,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -756,6 +831,7 @@
   },
   {
    "id": "gpu-05 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -766,6 +842,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -775,6 +852,7 @@
   },
   {
    "id": "gpu-05 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -785,6 +863,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -794,6 +873,7 @@
   },
   {
    "id": "gpu-05 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -804,6 +884,7 @@
    "power": null,
    "power_limit": null,
    "process": "维护排空中 (DRAIN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "drain",
    "temperature": null,
@@ -813,6 +894,7 @@
   },
   {
    "id": "gpu-06 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -823,6 +905,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -832,6 +915,7 @@
   },
   {
    "id": "gpu-06 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -842,6 +926,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -851,6 +936,7 @@
   },
   {
    "id": "gpu-06 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -861,6 +947,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -870,6 +957,7 @@
   },
   {
    "id": "gpu-06 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -880,6 +968,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -889,6 +978,7 @@
   },
   {
    "id": "gpu-06 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -899,6 +989,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -908,6 +999,7 @@
   },
   {
    "id": "gpu-06 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -918,6 +1010,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -927,6 +1020,7 @@
   },
   {
    "id": "gpu-06 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -937,6 +1031,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -946,6 +1041,7 @@
   },
   {
    "id": "gpu-06 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -956,6 +1052,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点离线 (DOWN)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "down",
    "temperature": null,
@@ -965,6 +1062,7 @@
   },
   {
    "id": "gpu-07 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -975,6 +1073,7 @@
    "power": null,
    "power_limit": null,
    "process": "Allocated by Slurm",
+   "remaining_seconds": null,
    "status": "busy",
    "substatus": "restricted",
    "temperature": null,
@@ -984,6 +1083,7 @@
   },
   {
    "id": "gpu-07 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -994,6 +1094,7 @@
    "power": null,
    "power_limit": null,
    "process": "Allocated by Slurm",
+   "remaining_seconds": null,
    "status": "busy",
    "substatus": "restricted",
    "temperature": null,
@@ -1003,6 +1104,7 @@
   },
   {
    "id": "gpu-07 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1013,6 +1115,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1022,6 +1125,7 @@
   },
   {
    "id": "gpu-07 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1032,6 +1136,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1041,6 +1146,7 @@
   },
   {
    "id": "gpu-07 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1051,6 +1157,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1060,6 +1167,7 @@
   },
   {
    "id": "gpu-07 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1070,6 +1178,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1079,6 +1188,7 @@
   },
   {
    "id": "gpu-07 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1089,6 +1199,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1098,6 +1209,7 @@
   },
   {
    "id": "gpu-07 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1108,6 +1220,7 @@
    "power": null,
    "power_limit": null,
    "process": "受限分区 (gpu-admin)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "restricted",
    "temperature": null,
@@ -1117,6 +1230,7 @@
   },
   {
    "id": "gpu-08 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1127,6 +1241,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1136,6 +1251,7 @@
   },
   {
    "id": "gpu-08 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1146,6 +1262,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1155,6 +1272,7 @@
   },
   {
    "id": "gpu-08 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1165,6 +1283,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1174,6 +1293,7 @@
   },
   {
    "id": "gpu-08 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1184,6 +1304,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1193,6 +1314,7 @@
   },
   {
    "id": "gpu-08 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1203,6 +1325,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1212,6 +1335,7 @@
   },
   {
    "id": "gpu-08 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1222,6 +1346,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1231,6 +1356,7 @@
   },
   {
    "id": "gpu-08 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1241,6 +1367,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1250,6 +1377,7 @@
   },
   {
    "id": "gpu-08 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1260,6 +1388,7 @@
    "power": null,
    "power_limit": null,
    "process": "Available",
+   "remaining_seconds": null,
    "status": "idle",
    "substatus": "idle",
    "temperature": null,
@@ -1269,6 +1398,7 @@
   },
   {
    "id": "gpu-09 / GPU 01",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1279,6 +1409,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1288,6 +1419,7 @@
   },
   {
    "id": "gpu-09 / GPU 02",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1298,6 +1430,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1307,6 +1440,7 @@
   },
   {
    "id": "gpu-09 / GPU 03",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1317,6 +1451,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1326,6 +1461,7 @@
   },
   {
    "id": "gpu-09 / GPU 04",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1336,6 +1472,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1345,6 +1482,7 @@
   },
   {
    "id": "gpu-09 / GPU 05",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1355,6 +1493,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1364,6 +1503,7 @@
   },
   {
    "id": "gpu-09 / GPU 06",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1374,6 +1514,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1383,6 +1524,7 @@
   },
   {
    "id": "gpu-09 / GPU 07",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1393,6 +1535,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1402,6 +1545,7 @@
   },
   {
    "id": "gpu-09 / GPU 08",
+   "job_id": "",
    "memory_total": 141,
    "memory_used": null,
    "model": "NVIDIA H200",
@@ -1412,6 +1556,7 @@
    "power": null,
    "power_limit": null,
    "process": "节点预留 (RESERVED)",
+   "remaining_seconds": null,
    "status": "maintenance",
    "substatus": "reserved",
    "temperature": null,
@@ -1447,6 +1592,7 @@
    "priority": 4210,
    "qos": "normal",
    "reason": "",
+   "remaining_seconds": 164776,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1477,6 +1623,7 @@
    "priority": 3950,
    "qos": "normal",
    "reason": "",
+   "remaining_seconds": 40070,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "12:00:00"
@@ -1507,6 +1654,7 @@
    "priority": 3800,
    "qos": "normal",
    "reason": "",
+   "remaining_seconds": 220738,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1537,6 +1685,7 @@
    "priority": 3300,
    "qos": "normal",
    "reason": "",
+   "remaining_seconds": 65730,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "1-00:00:00"
@@ -1567,6 +1716,7 @@
    "priority": 3100,
    "qos": "normal",
    "reason": "",
+   "remaining_seconds": 17271,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "8:00:00"
@@ -1597,6 +1747,7 @@
    "priority": 2900,
    "qos": "long",
    "reason": "",
+   "remaining_seconds": 46481,
    "status": "RUNNING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1627,6 +1778,7 @@
    "priority": 4600,
    "qos": "normal",
    "reason": "Priority",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1657,6 +1809,7 @@
    "priority": 4600,
    "qos": "normal",
    "reason": "Priority",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1687,6 +1840,7 @@
    "priority": 4185,
    "qos": "normal",
    "reason": "Resources",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "2-00:00:00"
@@ -1717,6 +1871,7 @@
    "priority": 4100,
    "qos": "normal",
    "reason": "Dependency",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "4:00:00"
@@ -1747,6 +1902,7 @@
    "priority": 4080,
    "qos": "normal",
    "reason": "QOSMaxGRESPerUser",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "6:00:00"
@@ -1777,6 +1933,7 @@
    "priority": 3950,
    "qos": "normal",
    "reason": "JobArrayTaskLimit",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 5,
    "time_limit": "12:00:00"
@@ -1807,6 +1964,7 @@
    "priority": 3700,
    "qos": "normal",
    "reason": "Priority",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "2:00:00"
@@ -1837,6 +1995,7 @@
    "priority": 3500,
    "qos": "normal",
    "reason": "Priority",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "1-00:00:00"
@@ -1867,6 +2026,7 @@
    "priority": 3400,
    "qos": "normal",
    "reason": "PartitionTimeLimit",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "5-00:00:00"
@@ -1897,6 +2057,7 @@
    "priority": 3290,
    "qos": "normal",
    "reason": "ReqNodeNotAvail, UnavailableNodes:gpu-[05-06]",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "3-00:00:00"
@@ -1927,6 +2088,7 @@
    "priority": 2850,
    "qos": "normal",
    "reason": "JobHeldUser",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "1:00:00"
@@ -1957,6 +2119,7 @@
    "priority": 2400,
    "qos": "normal",
    "reason": "Priority",
+   "remaining_seconds": null,
    "status": "PENDING",
    "task_count": 1,
    "time_limit": "1:00:00"
@@ -1969,9 +2132,13 @@
    "cpu_free": 24,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 500.0,
+   "mem_free_gb": 1453.1,
+   "mem_total_gb": 1953.1,
    "mode": "normal",
    "model": "NVIDIA H200",
    "name": "gpu-01",
+   "next_free_seconds": 40070,
    "partitions": [
     "gpu",
     "interactive"
@@ -1980,6 +2147,7 @@
    "reason_full": "",
    "state": "MIXED",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -1988,9 +2156,13 @@
    "cpu_free": 0,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 1562.5,
+   "mem_free_gb": 390.6,
+   "mem_total_gb": 1953.1,
    "mode": "normal",
    "model": "NVIDIA H200",
    "name": "gpu-02",
+   "next_free_seconds": 46481,
    "partitions": [
     "gpu"
    ],
@@ -1998,6 +2170,7 @@
    "reason_full": "",
    "state": "ALLOCATED",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2006,9 +2179,13 @@
    "cpu_free": 4,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 878.9,
+   "mem_free_gb": 1074.2,
+   "mem_total_gb": 1953.1,
    "mode": "normal",
    "model": "NVIDIA H200",
    "name": "gpu-03",
+   "next_free_seconds": 17271,
    "partitions": [
     "gpu",
     "interactive"
@@ -2017,6 +2194,7 @@
    "reason_full": "",
    "state": "MIXED",
    "stranded_gpus": 4,
+   "stranded_reason": "cpu",
    "total": 8
   },
   {
@@ -2025,9 +2203,13 @@
    "cpu_free": 64,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 0.0,
+   "mem_free_gb": 1953.1,
+   "mem_total_gb": 1953.1,
    "mode": "normal",
    "model": "NVIDIA H200",
    "name": "gpu-04",
+   "next_free_seconds": null,
    "partitions": [
     "gpu"
    ],
@@ -2035,6 +2217,7 @@
    "reason_full": "",
    "state": "IDLE+PLANNED",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2043,9 +2226,13 @@
    "cpu_free": 64,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 0.0,
+   "mem_free_gb": 1953.1,
+   "mem_total_gb": 1953.1,
    "mode": "drain",
    "model": "NVIDIA H200",
    "name": "gpu-05",
+   "next_free_seconds": null,
    "partitions": [
     "gpu"
    ],
@@ -2053,6 +2240,7 @@
    "reason_full": "GPU ECC errors, replacing card [hpcops@2026-12-08T09:12:44]",
    "state": "IDLE+DRAIN",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2061,9 +2249,13 @@
    "cpu_free": 64,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 0.0,
+   "mem_free_gb": 1953.1,
+   "mem_total_gb": 1953.1,
    "mode": "down",
    "model": "NVIDIA H200",
    "name": "gpu-06",
+   "next_free_seconds": null,
    "partitions": [
     "gpu"
    ],
@@ -2071,6 +2263,7 @@
    "reason_full": "Not responding [slurm@2026-12-09T06:00:00]",
    "state": "DOWN*+NOT_RESPONDING",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2079,9 +2272,13 @@
    "cpu_free": 48,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 250.0,
+   "mem_free_gb": 1703.1,
+   "mem_total_gb": 1953.1,
    "mode": "restricted",
    "model": "NVIDIA H200",
    "name": "gpu-07",
+   "next_free_seconds": null,
    "partitions": [
     "gpu-admin"
    ],
@@ -2089,6 +2286,7 @@
    "reason_full": "Partition gpu-admin AllowAccounts=hpcadmin",
    "state": "MIXED",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2097,9 +2295,13 @@
    "cpu_free": 64,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 0.0,
+   "mem_free_gb": 1953.1,
+   "mem_total_gb": 1953.1,
    "mode": "normal",
    "model": "NVIDIA H200",
    "name": "gpu-08",
+   "next_free_seconds": null,
    "partitions": [
     "gpu"
    ],
@@ -2107,6 +2309,7 @@
    "reason_full": "",
    "state": "IDLE",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   },
   {
@@ -2115,9 +2318,13 @@
    "cpu_free": 64,
    "cpu_total": 64,
    "cpus_per_gpu": 8,
+   "mem_allocated_gb": 0.0,
+   "mem_free_gb": 1953.1,
+   "mem_total_gb": 1953.1,
    "mode": "reserved",
    "model": "NVIDIA H200",
    "name": "gpu-09",
+   "next_free_seconds": null,
    "partitions": [
     "gpu"
    ],
@@ -2125,6 +2332,7 @@
    "reason_full": "",
    "state": "IDLE+RESERVED",
    "stranded_gpus": 0,
+   "stranded_reason": "",
    "total": 8
   }
  ],

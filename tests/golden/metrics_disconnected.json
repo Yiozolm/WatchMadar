@@ -13,6 +13,7 @@
   "gpu_total": 0,
   "gpu_utilization": 0,
   "name": "Madar HPC",
+  "next_gpu_free_seconds": null,
   "queued_jobs": 0,
   "refresh_seconds": 10,
   "status": "disconnected",

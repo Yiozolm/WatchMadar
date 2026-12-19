@@ -589,6 +589,27 @@ function utilClass(util) {
   return util >= 70 ? "" : util >= 30 ? "mid" : "low";
 }
 
+function formatRemainingShort(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return "";
+  const s = Math.max(0, Math.round(Number(seconds)));
+  if (s < 60) return isEn() ? "<1m" : "<1分钟";
+  const mins = Math.floor(s / 60);
+  if (mins < 60) return isEn() ? `${mins}m` : `${mins}分钟`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs < 24) return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  const remHrs = hrs % 24;
+  return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
+}
+
+function firstNodeFromList(nodelist) {
+  const raw = String(nodelist || "").trim();
+  if (!raw) return "";
+  const firstToken = raw.replace(/\[([^\]]+)\]/g, (_, inner) => inner.split(",")[0].split("-")[0]).split(",")[0];
+  return firstToken.trim();
+}
+
 function formatProbeMeta(cluster) {
   const ms = Number(cluster?.probe_ms);
   if (Number.isFinite(ms) && ms > 0) {
@@ -643,6 +664,7 @@ const DISCONNECTED_DATA = {
     gpu_restricted: 0,
     gpu_idle: 0,
     gpu_stranded: 0,
+    next_gpu_free_seconds: null,
     gpu_utilization: 0,
     active_jobs: 0,
     queued_jobs: 0,
@@ -965,7 +987,12 @@ function renderStatsAndOverview() {
   }
 
   const utilFoot = $("#utilFootStatus");
-  if (idleCount === 0 && unavailableCount > 0) {
+  const nextFreeLabel = formatRemainingShort(cluster.next_gpu_free_seconds);
+  if (idleCount === 0 && nextFreeLabel) {
+    utilFoot.textContent = isEn()
+      ? `0 idle · next slot ≤ ${nextFreeLabel}`
+      : `0 空闲 · 最早 ≤ ${nextFreeLabel} 释放`;
+  } else if (idleCount === 0 && unavailableCount > 0) {
     utilFoot.textContent = t("可用卡 100% 满载 (0 空闲)", "100% online GPUs busy (0 idle)");
   } else {
     utilFoot.textContent = isEn() ? `${idleCount} idle · live allocation` : `空闲 ${idleCount} 张 · 实时分配率`;
@@ -1001,11 +1028,15 @@ function renderStatsAndOverview() {
   const ovStranded = Number(cluster.gpu_stranded) || 0;
   $("#ovGpuIdleSub").textContent =
     idleCount === 0
-      ? t("当前无空闲卡", "No idle GPUs available")
+      ? nextFreeLabel
+        ? isEn()
+          ? `0 idle · est. ≤ ${nextFreeLabel} to free`
+          : `当前无空卡 · 最早 ≤ ${nextFreeLabel} 释放`
+        : t("当前无空闲卡", "No idle GPUs available")
       : ovStranded
         ? isEn()
-          ? `${ovStranded} of them short of CPU cores`
-          : `其中 ${ovStranded} 张因 CPU 不足无法调度`
+          ? `${ovStranded} of them short of CPU/RAM`
+          : `其中 ${ovStranded} 张因 CPU/内存不足受限`
         : t("可立即调度任务", "Ready for immediate jobs");
   $("#ovGpuMaint").textContent = isEn() ? `${maintCount} GPUs` : `${maintCount} 张`;
   const maintNodes = nodes.filter((n) => n.mode === "down" || n.mode === "drain" || n.mode === "reserved");
@@ -1213,15 +1244,21 @@ function renderGpusPage() {
   $("#gpuPageUtil").textContent = cluster.gpu_utilization;
   $("#gpuPageIdle").textContent = idleCount;
   const strandedCount = Number(cluster.gpu_stranded) || 0;
+  const pageNextFree = formatRemainingShort(cluster.next_gpu_free_seconds);
   const idleFoot = $("#gpuPageIdleFoot");
-  idleFoot.textContent = strandedCount
-    ? isEn()
-      ? `${strandedCount} short of CPU`
-      : `${strandedCount} 张缺 CPU`
-    : "AVAILABLE";
-  idleFoot.className = strandedCount ? "trend warn" : "trend neutral";
+  idleFoot.textContent =
+    idleCount === 0 && pageNextFree
+      ? isEn()
+        ? `Next ≤ ${pageNextFree}`
+        : `最早 ≤ ${pageNextFree} 释放`
+      : strandedCount
+        ? isEn()
+          ? `${strandedCount} short of CPU/RAM`
+          : `${strandedCount} 张缺 CPU/内存`
+        : "AVAILABLE";
+  idleFoot.className = strandedCount || (idleCount === 0 && pageNextFree) ? "trend warn" : "trend neutral";
   idleFoot.title = strandedCount
-    ? t("这些卡空着，但所在节点剩余 CPU 核不足每卡配比，排队任务放不进去", "These GPUs are idle but their nodes lack the per-GPU share of free CPU cores, so queued jobs cannot use them")
+    ? t("这些卡空着，但所在节点剩余 CPU 核或可用内存不足，排队任务可能无法调度进去", "These GPUs are idle but their nodes lack enough free CPU cores or RAM for standard jobs")
     : "";
   $("#gpuPageUnavail").textContent = maintCount + restrictedCount;
   $("#gpuPageUnavailFoot").textContent = isEn()
@@ -1263,20 +1300,36 @@ function renderGpusPage() {
         : `占用 <b>${node.allocated} / ${node.total}</b> 卡`;
       const cpuTotal = Number(node.cpu_total) || 0;
       const cpuFree = Number(node.cpu_free) || 0;
+      const memTotal = Number(node.mem_total_gb) || 0;
+      const memAlloc = Number(node.mem_allocated_gb) || 0;
+      const memFree = Number(node.mem_free_gb) || 0;
       const stranded = Number(node.stranded_gpus) || 0;
+      const strandedReason = node.stranded_reason || "cpu";
+      const nodeNextFree = formatRemainingShort(node.next_free_seconds);
+      const memPart = memTotal
+        ? isEn()
+          ? ` · RAM <b>${Math.round(memAlloc)}/${Math.round(memTotal)}G</b>`
+          : ` · 内存 <b>${Math.round(memAlloc)}/${Math.round(memTotal)}G</b>`
+        : "";
       const cpuLabel = cpuTotal
         ? isEn()
-          ? `CPU <b>${node.cpu_allocated} / ${cpuTotal}</b> · ${cpuFree} free`
-          : `CPU <b>${node.cpu_allocated} / ${cpuTotal}</b> 核 · 剩 ${cpuFree}`
+          ? `CPU <b>${node.cpu_allocated}/${cpuTotal}</b>${memPart}`
+          : `CPU <b>${node.cpu_allocated}/${cpuTotal}</b>核${memPart}`
         : "";
+      const shortKindEn = strandedReason === "mem" ? "RAM" : strandedReason === "cpu+mem" ? "CPU/RAM" : "CPU";
+      const shortKindZh = strandedReason === "mem" ? "内存" : strandedReason === "cpu+mem" ? "CPU/内存" : "CPU";
       const strandedTip = isEn()
-        ? `${stranded} idle GPU(s) cannot be scheduled: only ${cpuFree} free cores, below the ${node.cpus_per_gpu} cores per GPU on this node.`
-        : `${stranded} 张空闲卡无法调度：仅剩 ${cpuFree} 核，不足本节点每卡 ${node.cpus_per_gpu} 核的配比。`;
-      const strandedLabel = stranded
+        ? `${stranded} idle GPU(s) constrained by ${shortKindEn} (free CPU: ${cpuFree} cores, free RAM: ${Math.round(memFree)} GiB).`
+        : `${stranded} 张空闲卡受限于${shortKindZh}（剩余 CPU ${cpuFree} 核，剩余内存 ${Math.round(memFree)} GiB）。`;
+      const rightNodeHint = stranded
         ? `<span class="node-stranded" title="${escapeHtml(strandedTip)}">${
-            isEn() ? `⚠ ${stranded} idle GPU${stranded > 1 ? "s" : ""} short of CPU` : `⚠ ${stranded} 张空卡缺 CPU`
+            isEn() ? `⚠ ${stranded} short of ${shortKindEn}` : `⚠ ${stranded} 张缺${shortKindZh}`
           }</span>`
-        : "";
+        : node.allocated >= node.total && nodeNextFree
+          ? `<span class="small-muted" title="${escapeHtml(
+              t("该节点运行中作业的最早剩余时限上限", "Shortest remaining walltime among jobs on this node")
+            )}">${isEn() ? `≤ ${nodeNextFree}` : `最早 ≤ ${nodeNextFree}`}</span>`
+          : "";
       return `<div class="node-detail-card ${selectedCls}" data-select-node="${escapeHtml(node.name)}">
         <div class="node-mini-top">
           <div class="node-mini-name"><span>${escapeHtml(node.name)}</span><span class="node-mini-model">${escapeHtml(node.model)}</span></div>
@@ -1287,7 +1340,7 @@ function renderGpusPage() {
           <span>${allocLabel}</span>
           <span>${escapeHtml(reasonText)}</span>
         </div>
-        ${cpuLabel ? `<div class="node-mini-meta"><span>${cpuLabel}</span>${strandedLabel}</div>` : ""}
+        ${cpuLabel ? `<div class="node-mini-meta"><span>${cpuLabel}</span>${rightNodeHint}</div>` : ""}
       </div>`;
     })
     .join("");
@@ -1317,8 +1370,15 @@ function renderGpusPage() {
       // read; the total comes from the GPU model and is shown on its own.
       const memory =
         gpu.memory_total == null ? "—" : gpu.memory_used == null ? `${gpu.memory_total}G` : `${gpu.memory_used}/${gpu.memory_total}G`;
+      const remShort = formatRemainingShort(gpu.remaining_seconds);
       const rightMeta =
-        gpu.temperature != null ? `<b>${gpu.temperature}°</b>` : gpu.node_state ? `STATE <b>${escapeHtml(gpu.node_state)}</b>` : "<b>—</b>";
+        gpu.temperature != null
+          ? `<b>${gpu.temperature}°</b>`
+          : remShort
+            ? `${isEn() ? "LEFT" : "剩余"} <b>${escapeHtml(remShort)}</b>`
+            : gpu.node_state
+              ? `STATE <b>${escapeHtml(gpu.node_state)}</b>`
+              : "<b>—</b>";
       const isMaint = gpu.status === "maintenance";
       const isDown = gpu.substatus === "down";
       const isRestricted = gpu.substatus === "restricted";
@@ -1336,7 +1396,11 @@ function renderGpusPage() {
       const tooltipParts = [`${gpu.node} / ${gpu.model}`];
       if (gpu.node_state) tooltipParts.push(isEn() ? `Node State: ${gpu.node_state}` : `节点状态: ${gpu.node_state}`);
       if (gpu.node_reason) tooltipParts.push(isEn() ? `Reason: ${localizeBackendText(gpu.node_reason)}` : `原因: ${gpu.node_reason}`);
-      return `<div class="gpu-tile ${tileClass}" title="${escapeHtml(tooltipParts.join(" · "))}">
+      if (gpu.job_id) {
+        tooltipParts.push(isEn() ? `Job ${gpu.job_id} (click to view in queue)` : `作业 ${gpu.job_id} (点击在队列中查看)`);
+      }
+      const jumpAttr = gpu.job_id ? ` data-jump-job="${escapeHtml(gpu.job_id)}"` : "";
+      return `<div class="gpu-tile ${tileClass}"${jumpAttr} title="${escapeHtml(tooltipParts.join(" · "))}">
       <div class="tile-head"><span>${escapeHtml(gpu.id)}</span><i class="gpu-status ${dotClass}"></i></div>
       <div class="gpu-util"><strong>${escapeHtml(utilDisplay)}</strong><span>${escapeHtml(utilLabel)}</span></div>
       <div class="util-bar">${barHtml}</div>
@@ -1666,7 +1730,14 @@ function renderJobRowHtml(job, sshUser = "") {
           ? `Node: ${job.node}`
           : `运行节点: ${job.node}`
         : "";
-  const nodeCell = job.node ? escapeHtml(job.node) : `<span style="color:var(--muted-2)">—</span>`;
+  const targetNode = firstNodeFromList(job.node);
+  const nodeCell = job.node
+    ? targetNode
+      ? `<span class="owner-link" data-jump-node="${escapeHtml(targetNode)}" title="${escapeHtml(
+          isEn() ? `Click to inspect node ${targetNode}` : `点击查看节点 ${targetNode} 的单卡详情`
+        )}">${escapeHtml(job.node)}</span>`
+      : escapeHtml(job.node)
+    : `<span style="color:var(--muted-2)">—</span>`;
   const acctHtml = job.account ? `<span class="acct-tag">${escapeHtml(job.account)}</span>` : "";
   const relationHtml = isMine
     ? `<span class="mine-pill" style="margin-left:5px">${t("我", "Me")}</span>`
@@ -1684,7 +1755,13 @@ function renderJobRowHtml(job, sshUser = "") {
     ? `Total Priority ${prio} = FairShare ${bd.fairshare} + Partition ${bd.partition} + Age ${bd.age}`
     : `总优先级 ${prio} = 公平份额(FairShare) ${bd.fairshare} + 分区(Partition) ${bd.partition} + 排队时长(Age) ${bd.age}`;
   const ownerTitle = isEn() ? `Click to filter jobs by ${job.owner}` : `点击只看 ${job.owner} 的任务`;
-  const timeText = job.time_limit ? `${escapeHtml(job.elapsed)} / <span style="color:var(--muted-2)">${escapeHtml(job.time_limit)}</span>` : escapeHtml(job.elapsed);
+  const remLabel = job.status === "RUNNING" ? formatRemainingShort(job.remaining_seconds) : "";
+  const remHtml = remLabel
+    ? `<span class="job-id">${escapeHtml(isEn() ? `≤ ${remLabel} left` : `剩余 ≤ ${remLabel}`)}</span>`
+    : "";
+  const timeText = job.time_limit
+    ? `${escapeHtml(job.elapsed)} / <span style="color:var(--muted-2)">${escapeHtml(job.time_limit)}</span>${remHtml}`
+    : `${escapeHtml(job.elapsed)}${remHtml}`;
   const taskCount = Number(job.task_count) || 1;
   const gpuCell =
     taskCount > 1
@@ -2137,6 +2214,13 @@ function renderPriorityPage() {
       : `全队列待分配 ${summary.eligible_gpus_total || 0} 张 GPU`;
     $("#prioCardMinePending").textContent = t("可随时提交新任务", "Ready to submit new jobs");
   }
+
+  // Sync simulator FairShare slider ceiling when non-ku accounts exceed 3,125 pts
+  const maxFsCeiling = Math.max(
+    cfg.ku_max_fairshare_points || 3125,
+    ...userAccounts.map((a) => Number(a.fairshare_points) || 0)
+  );
+  if ($("#simFsSlider")) $("#simFsSlider").max = String(maxFsCeiling);
 
   // Initialize simulator default to user's active account FairShare once
   if (state.simFairsharePts === null) {
@@ -2656,6 +2740,18 @@ function setView(view, options = {}) {
 
 function bindEvents() {
   document.addEventListener("click", (event) => {
+    const jumpJobCard = event.target.closest("[data-jump-job]");
+    if (jumpJobCard) {
+      const jobId = jumpJobCard.dataset.jumpJob;
+      state.selectedMember = "all";
+      state.jobFilter = "all";
+      state.jobSearch = jobId;
+      if ($("#jobSearchInput")) $("#jobSearchInput").value = jobId;
+      state.renderedGen.jobs = 0;
+      setView("jobs");
+      return;
+    }
+
     const jumpNodeCard = event.target.closest("[data-jump-node]");
     if (jumpNodeCard) {
       state.selectedNode = jumpNodeCard.dataset.jumpNode;
@@ -2774,6 +2870,8 @@ function bindEvents() {
   $("#clearMemberFilterBtn")?.addEventListener("click", () => {
     state.selectedMember = "all";
     state.jobFilter = "all";
+    state.jobSearch = "";
+    if ($("#jobSearchInput")) $("#jobSearchInput").value = "";
     renderJobsPage();
   });
 

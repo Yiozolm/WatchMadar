@@ -40,6 +40,13 @@ class KeyValueTest(unittest.TestCase):
         self.assertEqual(slurm.parse_duration_hours("01:30:00"), 1.5)
         self.assertEqual(slurm.parse_duration_hours(""), 168.0)
 
+    def test_parse_slurm_seconds(self):
+        self.assertEqual(slurm.parse_slurm_seconds("52:10"), 52 * 60 + 10)
+        self.assertEqual(slurm.parse_slurm_seconds("12:00:00"), 12 * 3600)
+        self.assertEqual(slurm.parse_slurm_seconds("1-02:13:44"), 86400 + 2 * 3600 + 13 * 60 + 44)
+        self.assertIsNone(slurm.parse_slurm_seconds("UNLIMITED"))
+        self.assertIsNone(slurm.parse_slurm_seconds(""))
+
     def test_expand_nodelist_and_array_task_count(self):
         self.assertEqual(slurm.expand_nodelist("gpu-[01-02,04],gpu-08"), ["gpu-01", "gpu-02", "gpu-04", "gpu-08"])
         self.assertEqual(slurm.expand_nodelist("(null)"), [])
@@ -97,7 +104,19 @@ class ClusterParsingTest(unittest.TestCase):
 
     def test_stranded_gpus_when_cpus_run_out(self):
         gpu03 = next(node for node in self.nodes if node["name"] == "gpu-03")
-        self.assertEqual((gpu03["allocated"], gpu03["cpu_free"], gpu03["stranded_gpus"]), (4, 4, 4))
+        self.assertEqual((gpu03["allocated"], gpu03["cpu_free"], gpu03["stranded_gpus"], gpu03["stranded_reason"]), (4, 4, 4, "cpu"))
+        self.assertEqual(gpu03["mem_total_gb"], 1953.1)
+        # jupyter on gpu-03 has 3:12:09 elapsed of 8:00:00 limit -> 4h 47m 51s left
+        self.assertEqual(gpu03["next_free_seconds"], 8 * 3600 - (3 * 3600 + 12 * 60 + 9))
+
+    def test_stranded_gpus_when_memory_runs_out(self):
+        mem_starved_node = (
+            "NodeName=gpu-99 Gres=gpu:h200:8(S:0-1) RealMemory=2000000 AllocMem=1980000 "
+            "State=MIXED Partitions=gpu CfgTRES=cpu=64,mem=2000000M,gres/gpu=8 AllocTRES=cpu=8,mem=1980000M,gres/gpu=1"
+        )
+        nodes, _ = slurm.parse_nodes(mem_starved_node, [], self.partitions)
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual((nodes[0]["allocated"], nodes[0]["stranded_gpus"], nodes[0]["stranded_reason"]), (1, 7, "mem"))
 
     def test_allocated_gpus_without_a_visible_job(self):
         # gpu-07's jobs run in a partition the dashboard does not list.

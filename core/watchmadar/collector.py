@@ -95,6 +95,7 @@ def disconnected_payload(error: str = "") -> dict:
             "gpu_restricted": 0,
             "gpu_idle": 0,
             "gpu_stranded": 0,
+            "next_gpu_free_seconds": None,
             "gpu_utilization": 0,
             "active_jobs": 0,
             "queued_jobs": 0,
@@ -476,6 +477,8 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
     idle_gpus = sum(1 for gpu in gpus if gpu["status"] == "idle")
     stranded_gpus = min(sum(node.get("stranded_gpus", 0) for node in nodes), idle_gpus)
     online_gpus = max(total_gpus - unavailable_gpus, 0)
+    free_etas = [node["next_free_seconds"] for node in nodes if node.get("next_free_seconds") is not None]
+    next_gpu_free_seconds = min(free_etas) if free_etas else None
     maintenance_nodes = [
         {"name": node["name"], "state": node["state"], "mode": node["mode"], "reason": node["reason"]}
         for node in nodes
@@ -505,6 +508,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
             "gpu_restricted": restricted_gpus,
             "gpu_idle": idle_gpus,
             "gpu_stranded": stranded_gpus,
+            "next_gpu_free_seconds": next_gpu_free_seconds,
             "maintenance_nodes": maintenance_nodes,
             "gpu_utilization": gpu_utilization,
             "active_jobs": active_jobs,

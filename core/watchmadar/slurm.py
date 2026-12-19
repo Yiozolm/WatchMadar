@@ -15,6 +15,7 @@ _KV_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)=(.*?)(?=\s+[A-Za-z][A-Za-z0-9_]*=|
 _GRES_GPU_RE = re.compile(r"gpu(?::[^:,\s]+)*:(\d+)")
 _TRES_GPU_RE = re.compile(r"(?:^|,)gres/gpu=(\d+)")
 _TRES_CPU_RE = re.compile(r"(?:^|,)cpu=(\d+)")
+_TRES_MEM_RE = re.compile(r"(?:^|,)mem=(\d+(?:\.\d+)?)([KMGTP]?)")
 _REQ_GPU_RE = re.compile(r"(?:gpu:)[^:|]+:(\d+)$")
 _REQ_GPU_SIMPLE_RE = re.compile(r"gpu:(\d+)")
 _REASON_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
@@ -57,6 +58,16 @@ def _gpu_count_from_tres(tres: str) -> int:
 def _cpu_count_from_tres(tres: str) -> int:
     match = _TRES_CPU_RE.search(tres or "")
     return to_int(match.group(1) if match else "0")
+
+
+def _mem_mb_from_tres(tres: str) -> int:
+    match = _TRES_MEM_RE.search(tres or "")
+    if not match:
+        return 0
+    val = to_float(match.group(1), 0.0)
+    unit = (match.group(2) or "M").upper()
+    scale = {"K": 1 / 1024.0, "M": 1.0, "G": 1024.0, "T": 1024.0 * 1024.0, "P": 1024.0 ** 3}.get(unit, 1.0)
+    return round(val * scale)
 
 
 def gpu_request(value: str) -> int:
@@ -215,6 +226,37 @@ def parse_duration_hours(text: str, default: float = 168.0) -> float:
     secs = parts[2] if len(parts) > 2 else 0
     total = days * 24.0 + hours + mins / 60.0 + secs / 3600.0
     return total if total > 0 else default
+
+
+def parse_slurm_seconds(text: str) -> int | None:
+    """Parse Slurm ``squeue`` time strings (``MM:SS``, ``HH:MM:SS``, ``D-HH:MM:SS``) into seconds."""
+    raw = (text or "").strip()
+    if not raw or raw.upper() in {"UNLIMITED", "INFINITE", "NOT_SET", "N/A", "INVALID", "NONE"}:
+        return None
+    has_days = "-" in raw
+    days = 0
+    if has_days:
+        d_part, raw = raw.split("-", 1)
+        if not d_part.isdigit():
+            return None
+        days = int(d_part)
+    parts = raw.split(":")
+    if not all(p.isdigit() for p in parts):
+        return None
+    nums = [int(p) for p in parts]
+    if has_days:
+        hours = nums[0] if len(nums) > 0 else 0
+        mins = nums[1] if len(nums) > 1 else 0
+        secs = nums[2] if len(nums) > 2 else 0
+    elif len(nums) == 3:
+        hours, mins, secs = nums
+    elif len(nums) == 2:
+        hours, mins, secs = 0, nums[0], nums[1]
+    elif len(nums) == 1:
+        hours, mins, secs = 0, 0, nums[0]
+    else:
+        return None
+    return days * 86400 + hours * 3600 + mins * 60 + secs
 
 
 def parse_priority_config(raw: str) -> dict:
@@ -501,6 +543,13 @@ def parse_jobs(
             in_sprio = False
 
         eligible = is_job_eligible(status, reason)
+        elapsed_s = parse_slurm_seconds(elapsed)
+        limit_s = parse_slurm_seconds(time_limit)
+        remaining_s = (
+            max(limit_s - elapsed_s, 0)
+            if status == "RUNNING" and elapsed_s is not None and limit_s is not None
+            else None
+        )
         jobs.append({
             "id": job_id,
             "name": name,
@@ -512,6 +561,7 @@ def parse_jobs(
             "task_count": task_count,
             "elapsed": elapsed,
             "time_limit": time_limit,
+            "remaining_seconds": remaining_s,
             "status": status,
             "node": node_clean,
             "reason": reason,
@@ -972,11 +1022,19 @@ def parse_nodes(
             continue
         node_name = fields.get("NodeName", "unknown")
         cfg_tres = fields.get("CfgTRES", "")
+        alloc_tres = fields.get("AllocTRES", "")
         total = _gpu_count_from_tres(cfg_tres) or _gpu_count_from_gres(gres)
-        allocated = _gpu_count_from_tres(fields.get("AllocTRES", ""))
+        allocated = _gpu_count_from_tres(alloc_tres)
         cpu_total = _cpu_count_from_tres(cfg_tres)
-        cpu_allocated = min(_cpu_count_from_tres(fields.get("AllocTRES", "")), cpu_total)
+        cpu_allocated = min(_cpu_count_from_tres(alloc_tres), cpu_total)
         cpu_free = cpu_total - cpu_allocated
+        mem_total_mb = to_int(fields.get("RealMemory"), 0) or _mem_mb_from_tres(cfg_tres)
+        mem_alloc_raw = to_int(fields.get("AllocMem"), 0) or _mem_mb_from_tres(alloc_tres)
+        mem_alloc_mb = min(mem_alloc_raw, mem_total_mb) if mem_total_mb else mem_alloc_raw
+        mem_free_mb = max(mem_total_mb - mem_alloc_mb, 0)
+        mem_total_gb = round(mem_total_mb / 1024.0, 1) if mem_total_mb else 0.0
+        mem_alloc_gb = round(mem_alloc_mb / 1024.0, 1) if mem_total_mb else 0.0
+        mem_free_gb = round(mem_free_mb / 1024.0, 1) if mem_total_mb else 0.0
         state = fields.get("State", "").upper()
         reason = fields.get("Reason", "")
         node_partitions = [p.strip() for p in fields.get("Partitions", "").split(",") if p.strip()]
@@ -986,13 +1044,31 @@ def parse_nodes(
         for job, per_node_gpus in node_jobs:
             allocated_jobs.extend([job] * per_node_gpus)
         model = _model_from_gres(gres)
-        # An idle GPU is "stranded" when the node no longer has its per-GPU
-        # share of cores left (64 cores / 8 GPUs = 8 on Madar): jobs asking
-        # for more cores per GPU use up the CPUs and leave GPUs unschedulable.
+        # An idle GPU is "stranded" when the node lacks its per-GPU share of CPU
+        # cores (64 cores / 8 GPUs = 8 on Madar) or falls below a usable per-GPU
+        # RAM floor (1/4 of a GPU's proportional share, capped at 32 GiB).
         cpus_per_gpu = cpu_total // total if total else 0
+        min_mem_per_gpu_mb = min(mem_total_mb // (total * 4), 32768) if (total and mem_total_mb) else 0
         idle_gpus = max(total - allocated, 0) if state_info["mode"] == "normal" else 0
-        usable_gpus = cpu_free // cpus_per_gpu if cpus_per_gpu else idle_gpus
-        stranded_gpus = max(idle_gpus - usable_gpus, 0)
+        usable_by_cpu = cpu_free // cpus_per_gpu if cpus_per_gpu else idle_gpus
+        usable_by_mem = mem_free_mb // min_mem_per_gpu_mb if min_mem_per_gpu_mb else idle_gpus
+        stranded_by_cpu = max(idle_gpus - usable_by_cpu, 0)
+        stranded_by_mem = max(idle_gpus - usable_by_mem, 0)
+        stranded_gpus = max(idle_gpus - min(usable_by_cpu, usable_by_mem), 0)
+        if stranded_by_cpu and stranded_by_mem:
+            stranded_reason = "cpu+mem"
+        elif stranded_by_cpu:
+            stranded_reason = "cpu"
+        elif stranded_by_mem:
+            stranded_reason = "mem"
+        else:
+            stranded_reason = ""
+        rem_candidates = [
+            job["remaining_seconds"]
+            for job, _ in node_jobs
+            if job.get("remaining_seconds") is not None
+        ]
+        next_free_seconds = min(rem_candidates) if (state_info["mode"] == "normal" and rem_candidates) else None
         nodes.append({
             "name": node_name,
             "model": model,
@@ -1002,7 +1078,12 @@ def parse_nodes(
             "cpu_allocated": cpu_allocated,
             "cpu_free": cpu_free,
             "cpus_per_gpu": cpus_per_gpu,
+            "mem_total_gb": mem_total_gb,
+            "mem_allocated_gb": mem_alloc_gb,
+            "mem_free_gb": mem_free_gb,
             "stranded_gpus": stranded_gpus,
+            "stranded_reason": stranded_reason,
+            "next_free_seconds": next_free_seconds,
             "state": state,
             "partitions": node_partitions,
             "mode": state_info["mode"],
@@ -1059,5 +1140,7 @@ def parse_nodes(
                 "node_reason": state_info["reason"] or state_info["reason_short"],
                 "process": process,
                 "owner": owner,
+                "job_id": job["id"] if (busy and job) else "",
+                "remaining_seconds": job.get("remaining_seconds") if (busy and job) else None,
             })
     return nodes, gpus
