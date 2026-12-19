@@ -83,11 +83,11 @@
   "/app.js": {
    "cache_control": "no-cache",
    "content_type": "application/javascript; charset=utf-8",
-   "etag": "\"68375bf561888e21\"",
+   "etag": "\"520bb7fb9590631b\"",
    "gzip_encoding": "gzip",
    "gzip_roundtrip": true,
    "revalidate_status": 304,
-   "sha256": "68375bf561888e21b368ea0170ffeca6e97dd90a4136eb97c834454c94c44ae9",
+   "sha256": "520bb7fb9590631bbe4844cc63239b1d8b08ece4b023615eb5ead6932e9a89d3",
    "status": 200
   },
   "/favicon.ico": {

@@ -1445,6 +1445,7 @@
    "qos": "normal",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1474,6 +1475,7 @@
    "qos": "normal",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "12:00:00"
   },
   {
@@ -1503,6 +1505,7 @@
    "qos": "normal",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1532,6 +1535,7 @@
    "qos": "normal",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "1-00:00:00"
   },
   {
@@ -1561,6 +1565,7 @@
    "qos": "normal",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "8:00:00"
   },
   {
@@ -1590,6 +1595,7 @@
    "qos": "long",
    "reason": "",
    "status": "RUNNING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1619,6 +1625,7 @@
    "qos": "normal",
    "reason": "Priority",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1648,6 +1655,7 @@
    "qos": "normal",
    "reason": "Priority",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1677,6 +1685,7 @@
    "qos": "normal",
    "reason": "Resources",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "2-00:00:00"
   },
   {
@@ -1706,6 +1715,7 @@
    "qos": "normal",
    "reason": "Dependency",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "4:00:00"
   },
   {
@@ -1735,6 +1745,7 @@
    "qos": "normal",
    "reason": "QOSMaxGRESPerUser",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "6:00:00"
   },
   {
@@ -1764,6 +1775,7 @@
    "qos": "normal",
    "reason": "JobArrayTaskLimit",
    "status": "PENDING",
+   "task_count": 5,
    "time_limit": "12:00:00"
   },
   {
@@ -1793,6 +1805,7 @@
    "qos": "normal",
    "reason": "Priority",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "2:00:00"
   },
   {
@@ -1822,12 +1835,13 @@
    "qos": "normal",
    "reason": "Priority",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "1-00:00:00"
   },
   {
    "account": "kubio0007",
    "elapsed": "0:00",
-   "eligible": true,
+   "eligible": false,
    "gpus": 1,
    "id": "4815970",
    "is_group": false,
@@ -1851,12 +1865,13 @@
    "qos": "normal",
    "reason": "PartitionTimeLimit",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "5-00:00:00"
   },
   {
    "account": "kuex0120",
    "elapsed": "0:00",
-   "eligible": true,
+   "eligible": false,
    "gpus": 8,
    "id": "4815950",
    "is_group": false,
@@ -1880,6 +1895,7 @@
    "qos": "normal",
    "reason": "ReqNodeNotAvail, UnavailableNodes:gpu-[05-06]",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "3-00:00:00"
   },
   {
@@ -1909,6 +1925,7 @@
    "qos": "normal",
    "reason": "JobHeldUser",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "1:00:00"
   },
   {
@@ -1938,6 +1955,7 @@
    "qos": "normal",
    "reason": "Priority",
    "status": "PENDING",
+   "task_count": 1,
    "time_limit": "1:00:00"
   }
  ],
@@ -2166,8 +2184,8 @@
     "is_mine": true,
     "norm_shares": 0.25,
     "norm_usage": 0.1215,
-    "pending_gpus": 8,
-    "pending_jobs": 4,
+    "pending_gpus": 12,
+    "pending_jobs": 8,
     "raw_shares": "parent",
     "raw_usage": 120000000,
     "raw_usage_hours": 33333.3,
@@ -2369,6 +2387,22 @@
      "fairshare": 0.06,
      "fairshare_points": 3000,
      "is_me": false,
+     "pending_gpus": 5,
+     "pending_jobs": 5,
+     "raw_usage": 10000000,
+     "raw_usage_hours": 2777.8,
+     "running_gpus": 1,
+     "running_jobs": 1,
+     "total_jobs": 6,
+     "usage_share_pct": 8.3,
+     "user": "100012347"
+    },
+    {
+     "account": "kuex0095",
+     "account_raw_usage_hours": 33333.3,
+     "fairshare": 0.06,
+     "fairshare_points": 3000,
+     "is_me": false,
      "pending_gpus": 2,
      "pending_jobs": 1,
      "raw_usage": 30000000,
@@ -2378,22 +2412,6 @@
      "total_jobs": 2,
      "usage_share_pct": 25.0,
      "user": "100012346"
-    },
-    {
-     "account": "kuex0095",
-     "account_raw_usage_hours": 33333.3,
-     "fairshare": 0.06,
-     "fairshare_points": 3000,
-     "is_me": false,
-     "pending_gpus": 1,
-     "pending_jobs": 1,
-     "raw_usage": 10000000,
-     "raw_usage_hours": 2777.8,
-     "running_gpus": 1,
-     "running_jobs": 1,
-     "total_jobs": 2,
-     "usage_share_pct": 8.3,
-     "user": "100012347"
     },
     {
      "account": "kuex0095",
@@ -2412,13 +2430,13 @@
      "user": "100012348"
     }
    ],
-   "pending_gpus": 8,
-   "pending_jobs": 4,
+   "pending_gpus": 12,
+   "pending_jobs": 8,
    "primary_account": "kuex0095",
    "running_gpus": 4,
    "running_jobs": 3,
-   "teammate_pending_gpus": 3,
-   "teammate_pending_jobs": 2,
+   "teammate_pending_gpus": 7,
+   "teammate_pending_jobs": 6,
    "teammate_running_gpus": 2,
    "teammate_running_jobs": 2,
    "teammate_total_jobs": 4,
@@ -2646,7 +2664,7 @@
     "is_group": true,
     "is_mine": false,
     "is_teammate": true,
-    "job_count": 1,
+    "job_count": 5,
     "job_ids": [
      "4815800_[2-6]"
     ],
@@ -2668,7 +2686,7 @@
     "sample_job_id": "4815800_[2-6]",
     "sample_job_name": "hp-sweep",
     "time_limit": "12:00:00",
-    "total_gpus": 1
+    "total_gpus": 5
    },
    {
     "account": "kuex0101",
@@ -2736,8 +2754,8 @@
    },
    {
     "account": "kubio0007",
-    "eligible": true,
-    "eligible_rank": 5,
+    "eligible": false,
+    "eligible_rank": null,
     "gpus_ahead": 22,
     "is_group": false,
     "is_mine": false,
@@ -2768,9 +2786,9 @@
    },
    {
     "account": "kuex0120",
-    "eligible": true,
-    "eligible_rank": 6,
-    "gpus_ahead": 23,
+    "eligible": false,
+    "eligible_rank": null,
+    "gpus_ahead": 22,
     "is_group": false,
     "is_mine": false,
     "is_teammate": false,
@@ -2778,7 +2796,7 @@
     "job_ids": [
      "4815950"
     ],
-    "jobs_ahead": 6,
+    "jobs_ahead": 5,
     "owner": "100045678",
     "partition": "gpu",
     "prio_breakdown": {
@@ -2802,7 +2820,7 @@
     "account": "kurs0042",
     "eligible": false,
     "eligible_rank": null,
-    "gpus_ahead": 31,
+    "gpus_ahead": 22,
     "is_group": false,
     "is_mine": false,
     "is_teammate": false,
@@ -2810,7 +2828,7 @@
     "job_ids": [
      "4815940"
     ],
-    "jobs_ahead": 7,
+    "jobs_ahead": 5,
     "owner": "100034567",
     "partition": "gpu",
     "prio_breakdown": {
@@ -2833,8 +2851,8 @@
    {
     "account": "kuex0144",
     "eligible": true,
-    "eligible_rank": 7,
-    "gpus_ahead": 31,
+    "eligible_rank": 5,
+    "gpus_ahead": 22,
     "is_group": false,
     "is_mine": false,
     "is_teammate": false,
@@ -2842,7 +2860,7 @@
     "job_ids": [
      "4815980"
     ],
-    "jobs_ahead": 7,
+    "jobs_ahead": 5,
     "owner": "100089012",
     "partition": "gpu",
     "prio_breakdown": {
@@ -2864,9 +2882,9 @@
    }
   ],
   "summary": {
-   "eligible_gpus_total": 32,
-   "eligible_groups_count": 7,
-   "eligible_jobs_count": 8,
+   "eligible_gpus_total": 23,
+   "eligible_groups_count": 5,
+   "eligible_jobs_count": 6,
    "highest_pending_priority": 4600,
    "lowest_pending_priority": 2400,
    "my_best_account": "kuex0095",
@@ -2895,8 +2913,8 @@
     "fairshare": 0.06,
     "fairshare_points": 3000,
     "gpu_run_mins": 1400,
-    "group_pending_gpus": 8,
-    "group_pending_jobs": 4,
+    "group_pending_gpus": 12,
+    "group_pending_jobs": 8,
     "group_running_gpus": 4,
     "group_running_jobs": 3,
     "my_pending_gpus": 5,
@@ -2957,7 +2975,7 @@
    {
     "kind": "subdir",
     "name": ".conda",
-    "path": "~/ .conda",
+    "path": "~/.conda",
     "pct": 34.0,
     "quota_gb": 50.0,
     "quota_tb": 0.048828,
@@ -2969,7 +2987,7 @@
    {
     "kind": "subdir",
     "name": "projects",
-    "path": "~/ projects",
+    "path": "~/projects",
     "pct": 18.0,
     "quota_gb": 50.0,
     "quota_tb": 0.048828,
@@ -2981,7 +2999,7 @@
    {
     "kind": "subdir",
     "name": ".cache",
-    "path": "~/ .cache",
+    "path": "~/.cache",
     "pct": 13.0,
     "quota_gb": 50.0,
     "quota_tb": 0.048828,
@@ -2993,7 +3011,7 @@
    {
     "kind": "subdir",
     "name": "datasets",
-    "path": "~/ datasets",
+    "path": "~/datasets",
     "pct": 8.0,
     "quota_gb": 50.0,
     "quota_tb": 0.048828,
@@ -3005,7 +3023,7 @@
    {
     "kind": "subdir",
     "name": ".local",
-    "path": "~/ .local",
+    "path": "~/.local",
     "pct": 2.0,
     "quota_gb": 50.0,
     "quota_tb": 0.048828,

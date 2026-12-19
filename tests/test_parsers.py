@@ -40,6 +40,14 @@ class KeyValueTest(unittest.TestCase):
         self.assertEqual(slurm.parse_duration_hours("01:30:00"), 1.5)
         self.assertEqual(slurm.parse_duration_hours(""), 168.0)
 
+    def test_expand_nodelist_and_array_task_count(self):
+        self.assertEqual(slurm.expand_nodelist("gpu-[01-02,04],gpu-08"), ["gpu-01", "gpu-02", "gpu-04", "gpu-08"])
+        self.assertEqual(slurm.expand_nodelist("(null)"), [])
+        self.assertEqual(slurm.array_task_count("4815800_[2-6]"), 5)
+        self.assertEqual(slurm.array_task_count("4815800_[1-10:2]"), 5)
+        self.assertEqual(slurm.array_task_count("4815800_[1-100%4]"), 4)
+        self.assertEqual(slurm.array_task_count("4815160"), 1)
+
 
 class NodeStateTest(unittest.TestCase):
     def setUp(self):
@@ -100,7 +108,31 @@ class ClusterParsingTest(unittest.TestCase):
         pending = next(job for job in self.jobs if job["id"] == "4815800_[2-6]")
         self.assertTrue(pending["prio_breakdown"]["in_sprio"])
         self.assertEqual(pending["prio_breakdown"]["age"], 950)
+        self.assertEqual(pending["task_count"], 5)
         self.assertFalse(pending["eligible"])  # JobArrayTaskLimit
+
+    def test_compound_and_permanent_pending_reasons_are_blocked(self):
+        maint = next(job for job in self.jobs if job["id"] == "4815950")
+        too_long = next(job for job in self.jobs if job["id"] == "4815970")
+        self.assertFalse(maint["eligible"])
+        self.assertFalse(too_long["eligible"])
+        self.assertFalse(slurm.is_job_eligible("PENDING", "AssocGrpGRES"))
+        self.assertTrue(slurm.is_job_eligible("PENDING", "Priority"))
+        self.assertTrue(slurm.is_job_eligible("PENDING", "Resources"))
+
+    def test_multinode_and_cpu_only_jobs_on_gpu_nodes(self):
+        raw_queue = (
+            "5001|ddp-16|alice|gpu|gres/gpu:h200:8|1:00:00|RUNNING|gpu-[01-02]|None|4000|kuex0095|normal|12:00:00|2\n"
+            "5002|shell|bob|interactive|N/A|0:10:00|RUNNING|gpu-04|None|3000|kuex0095|normal|2:00:00|1\n"
+        )
+        jobs = slurm.parse_jobs(raw_queue)
+        self.assertEqual(jobs[0]["gpus"], 16)
+        self.assertEqual(jobs[1]["gpus"], 0)
+        _, gpus = slurm.parse_nodes(fixture("nodes.txt"), jobs, self.partitions)
+        gpu02_owners = [g["owner"] for g in gpus if g["node"] == "gpu-02" and g["status"] == "busy"]
+        self.assertEqual(gpu02_owners, ["alice"] * 8)
+        gpu04_busy = [g for g in gpus if g["node"] == "gpu-04" and g["status"] == "busy"]
+        self.assertEqual(gpu04_busy, [])
 
     def test_job_missing_from_sprio_is_estimated(self):
         job = next(job for job in self.jobs if job["id"] == "4815980")
@@ -169,6 +201,7 @@ class StorageTest(unittest.TestCase):
         subdirs = [{"name": f"d{i}", "used_gb": 10 - i, "used_mb": (10 - i) * 1024, "share_pct": 10.0} for i in range(8)]
         paths = storage.build_user_paths(60.0, subdirs)
         self.assertEqual(len(paths), 6)
+        self.assertEqual(paths[0]["path"], "~/d0")
         self.assertEqual(paths[-1]["name"], "其他")
 
     def test_timed_out_dir_surfaces_in_unaccounted_slice(self):

@@ -205,7 +205,7 @@ def build_user_paths(
     for sub in top_items:
         quota_pct = round(min(sub["used_gb"] / max(quota_gb, 0.1) * 100.0, 100.0), 2)
         paths.append({
-            "path": f"~/ {sub['name']}",
+            "path": f"~/{sub['name']}",
             "name": sub["name"],
             "used_gb": sub["used_gb"],
             "used_mb": sub["used_mb"],

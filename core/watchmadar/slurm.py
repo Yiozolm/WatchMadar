@@ -18,6 +18,9 @@ _TRES_CPU_RE = re.compile(r"(?:^|,)cpu=(\d+)")
 _REQ_GPU_RE = re.compile(r"(?:gpu:)[^:|]+:(\d+)$")
 _REQ_GPU_SIMPLE_RE = re.compile(r"gpu:(\d+)")
 _REASON_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
+_NODELIST_BRACKET_RE = re.compile(r"^([^\[\]]*)\[([0-9,\-]+)\](.*)$")
+_ARRAY_SPEC_RE = re.compile(r"_\[([0-9,\-:]+)(?:%(\d+))?\]$")
+_BLOCKED_REASON_PREFIX_RE = re.compile(r"^(?:QOS|Assoc)(?:Max|Grp|Min)")
 
 
 def to_int(value: str | None, default: int = 0) -> int:
@@ -84,10 +87,118 @@ _BLOCKED_REASONS = {
     "JobArrayTaskLimit",
     "BeginTime",
     "ReqNodeNotAvail",
-    "QOSMaxGRESPerUser",
-    "QOSMaxJobsPerUserLimit",
-    "AssocMaxJobsLimit",
+    "PartitionTimeLimit",
+    "PartitionNodeLimit",
+    "PartitionDown",
+    "PartitionInactive",
+    "PartitionConfig",
+    "Reservation",
+    "InvalidAccount",
+    "InvalidQOS",
+    "BadConstraints",
+    "Licenses",
 }
+
+
+def reason_key(reason: str) -> str:
+    """Extract the primary Slurm reason token before trailing details like ', UnavailableNodes:...'."""
+    return re.split(r"[,\s(]", (reason or "").strip(), maxsplit=1)[0]
+
+
+def is_job_eligible(status: str, reason: str) -> bool:
+    """Return True when a pending job is actively competing for resources rather than held or blocked."""
+    if status != "PENDING":
+        return False
+    key = reason_key(reason)
+    if not key:
+        return True
+    if key in _BLOCKED_REASONS or _BLOCKED_REASON_PREFIX_RE.match(key):
+        return False
+    return True
+
+
+def expand_nodelist(nodelist: str, limit: int = 256) -> list[str]:
+    """Expand a Slurm compact hostlist like ``gpu-[01-03,05],dgx-01`` into individual node names."""
+    text = (nodelist or "").strip()
+    if not text or text == "(null)":
+        return []
+    tokens: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            tok = text[start:idx].strip()
+            if tok:
+                tokens.append(tok)
+            start = idx + 1
+    tail = text[start:].strip()
+    if tail:
+        tokens.append(tail)
+
+    expanded: list[str] = []
+    for tok in tokens:
+        match = _NODELIST_BRACKET_RE.match(tok)
+        if not match:
+            expanded.append(tok)
+            if len(expanded) >= limit:
+                return expanded[:limit]
+            continue
+        prefix, body, suffix = match.groups()
+        for part in body.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "-" in part:
+                lo_s, hi_s = part.split("-", 1)
+                if lo_s.isdigit() and hi_s.isdigit():
+                    lo, hi = int(lo_s), int(hi_s)
+                    width = len(lo_s)
+                    if lo <= hi:
+                        for num in range(lo, min(hi + 1, lo + limit - len(expanded))):
+                            expanded.append(f"{prefix}{num:0{width}d}{suffix}")
+                            if len(expanded) >= limit:
+                                return expanded[:limit]
+                        continue
+            expanded.append(f"{prefix}{part}{suffix}")
+            if len(expanded) >= limit:
+                return expanded[:limit]
+    return expanded
+
+
+def array_task_count(job_id: str) -> int:
+    """Count pending tasks represented by a collapsed Slurm array ID like ``4815800_[2-6%2]``."""
+    match = _ARRAY_SPEC_RE.search((job_id or "").strip())
+    if not match:
+        return 1
+    body, throttle_s = match.groups()
+    total = 0
+    for part in body.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        step = 1
+        if ":" in part:
+            part, step_s = part.split(":", 1)
+            step = max(to_int(step_s, 1), 1)
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            if lo_s.isdigit() and hi_s.isdigit():
+                lo, hi = int(lo_s), int(hi_s)
+                if hi >= lo:
+                    total += (hi - lo) // step + 1
+                    continue
+        if part.isdigit():
+            total += 1
+    count = max(total, 1)
+    if throttle_s and throttle_s.isdigit():
+        throttle = int(throttle_s)
+        if throttle > 0:
+            return min(count, throttle)
+    return count
 
 
 def parse_duration_hours(text: str, default: float = 168.0) -> float:
@@ -355,6 +466,13 @@ def parse_jobs(
         account = parts[10].strip() if len(parts) > 10 else ""
         qos = parts[11].strip() if len(parts) > 11 else "normal"
         time_limit = parts[12].strip() if len(parts) > 12 else ""
+        node_clean = node.strip() if node.strip() != "(null)" else ""
+        expanded_nodes = expand_nodelist(node_clean)
+        raw_nodes = to_int(parts[13].strip(), 0) if len(parts) > 13 else 0
+        node_count = max(raw_nodes, len(expanded_nodes), 1)
+        gpus_per_node = gpu_request(gres)
+        total_job_gpus = gpus_per_node * node_count
+        task_count = array_task_count(job_id) if status != "RUNNING" else 1
 
         base_job_id = job_id.split("_")[0]
         sp = smap.get(job_id) or smap.get(base_job_id)
@@ -382,7 +500,7 @@ def parse_jobs(
             age_norm = min(round(age_pts / max(w_age, 1), 6), 1.0)
             in_sprio = False
 
-        eligible = status == "PENDING" and reason not in _BLOCKED_REASONS
+        eligible = is_job_eligible(status, reason)
         jobs.append({
             "id": job_id,
             "name": name,
@@ -390,11 +508,12 @@ def parse_jobs(
             "account": account,
             "qos": qos,
             "partition": partition,
-            "gpus": gpu_request(gres),
+            "gpus": total_job_gpus,
+            "task_count": task_count,
             "elapsed": elapsed,
             "time_limit": time_limit,
             "status": status,
-            "node": node if node != "(null)" else "",
+            "node": node_clean,
             "reason": reason,
             "priority": prio_val,
             "eligible": eligible,
@@ -469,19 +588,21 @@ def build_priority_payload(
         )
         st["users"].add(owner)
         is_running = job["status"] == "RUNNING"
+        tasks = job.get("task_count", 1)
+        demand_gpus = job["gpus"] * tasks
         if is_running:
             st["running_jobs"] += 1
             st["running_gpus"] += job["gpus"]
         else:
-            st["pending_jobs"] += 1
-            st["pending_gpus"] += job["gpus"]
+            st["pending_jobs"] += tasks
+            st["pending_gpus"] += demand_gpus
         if ssh_user and owner == ssh_user:
             counts = my_acct_job_counts.setdefault(acct, [0, 0, 0])
             if is_running:
                 counts[0] += 1
             else:
-                counts[1] += 1
-                counts[2] += job["gpus"]
+                counts[1] += tasks
+                counts[2] += demand_gpus
 
     # An unknown login name must match nothing, not rows/jobs with an empty user.
     my_user_rows = [r for r in user_rows if ssh_user and r["user"] == ssh_user]
@@ -525,8 +646,9 @@ def build_priority_payload(
                 m_run_jobs += 1
                 m_run_gpus += j["gpus"]
             else:
-                m_pend_jobs += 1
-                m_pend_gpus += j["gpus"]
+                t_cnt = j.get("task_count", 1)
+                m_pend_jobs += t_cnt
+                m_pend_gpus += j["gpus"] * t_cnt
         acct_raw = max(row.get("account_raw_usage", 0), 1)
         usage_share_pct = round(min((row["raw_usage"] / acct_raw) * 100.0, 100.0), 1) if row.get("account_raw_usage", 0) > 0 else 0.0
         group_members.append({
@@ -572,13 +694,13 @@ def build_priority_payload(
         "total_jobs": len(group_jobs_all),
         "running_jobs": sum(1 for j in group_jobs_all if j["status"] == "RUNNING"),
         "running_gpus": sum(j["gpus"] for j in group_jobs_all if j["status"] == "RUNNING"),
-        "pending_jobs": sum(1 for j in group_jobs_all if j["status"] != "RUNNING"),
-        "pending_gpus": sum(j["gpus"] for j in group_jobs_all if j["status"] != "RUNNING"),
+        "pending_jobs": sum(j.get("task_count", 1) for j in group_jobs_all if j["status"] != "RUNNING"),
+        "pending_gpus": sum(j["gpus"] * j.get("task_count", 1) for j in group_jobs_all if j["status"] != "RUNNING"),
         "teammate_total_jobs": len(teammate_jobs_all),
         "teammate_running_jobs": sum(1 for j in teammate_jobs_all if j["status"] == "RUNNING"),
         "teammate_running_gpus": sum(j["gpus"] for j in teammate_jobs_all if j["status"] == "RUNNING"),
-        "teammate_pending_jobs": sum(1 for j in teammate_jobs_all if j["status"] != "RUNNING"),
-        "teammate_pending_gpus": sum(j["gpus"] for j in teammate_jobs_all if j["status"] != "RUNNING"),
+        "teammate_pending_jobs": sum(j.get("task_count", 1) for j in teammate_jobs_all if j["status"] != "RUNNING"),
+        "teammate_pending_gpus": sum(j["gpus"] * j.get("task_count", 1) for j in teammate_jobs_all if j["status"] != "RUNNING"),
         "members": group_members,
     }
 
@@ -632,8 +754,9 @@ def build_priority_payload(
                 "job_ids": [],
             }
         grp = groups_map[key]
-        grp["job_count"] += 1
-        grp["total_gpus"] += job["gpus"]
+        tasks = job.get("task_count", 1)
+        grp["job_count"] += tasks
+        grp["total_gpus"] += job["gpus"] * tasks
         if len(grp["job_ids"]) < 6:
             grp["job_ids"].append(job["id"])
 
@@ -832,10 +955,15 @@ def parse_nodes(
 ) -> tuple[list[dict], list[dict]]:
     nodes: list[dict] = []
     gpus: list[dict] = []
-    jobs_by_node: dict[str, list[dict]] = {}
+    jobs_by_node: dict[str, list[tuple[dict, int]]] = {}
     for job in jobs:
-        if job["status"] == "RUNNING" and job["node"]:
-            jobs_by_node.setdefault(job["node"], []).append(job)
+        if job["status"] == "RUNNING" and job["node"] and job["gpus"] > 0:
+            job_nodes = expand_nodelist(job["node"])
+            if not job_nodes:
+                continue
+            per_node_gpus = max(job["gpus"] // len(job_nodes), 1)
+            for nname in job_nodes:
+                jobs_by_node.setdefault(nname, []).append((job, per_node_gpus))
 
     for line in raw.splitlines():
         fields = parse_kv_line(line)
@@ -855,8 +983,8 @@ def parse_nodes(
         state_info = classify_node_state(state, reason, node_partitions, partitions_map)
         node_jobs = jobs_by_node.get(node_name, [])
         allocated_jobs: list[dict] = []
-        for job in node_jobs:
-            allocated_jobs.extend([job] * max(job["gpus"], 1))
+        for job, per_node_gpus in node_jobs:
+            allocated_jobs.extend([job] * per_node_gpus)
         model = _model_from_gres(gres)
         # An idle GPU is "stranded" when the node no longer has its per-GPU
         # share of cores left (64 cores / 8 GPUs = 8 on Madar): jobs asking

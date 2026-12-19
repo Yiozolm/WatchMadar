@@ -52,6 +52,20 @@ class SettingsValidationTest(unittest.TestCase):
             settings.load_saved_settings()
             self.assertEqual(settings.CURRENT.ssh_user, "alice")
 
+    def test_connected_cache_ttl_respects_short_refresh_intervals(self):
+        from watchmadar import collector
+
+        settings.apply_settings({"refresh_ms": 15000})
+        self.assertEqual(collector._connected_cache_ttl(), 12.0)
+        settings.apply_settings({"refresh_ms": 30000})
+        self.assertEqual(collector._connected_cache_ttl(), 24.0)
+        settings.apply_settings({"refresh_ms": 60000})
+        self.assertEqual(collector._connected_cache_ttl(), 48.0)
+        settings.apply_settings({"refresh_ms": 300000})
+        self.assertEqual(collector._connected_cache_ttl(), 50.0)
+        settings.apply_settings({"refresh_ms": 0})
+        self.assertEqual(collector._connected_cache_ttl(), 50.0)
+
 
 class PlatformPathsTest(unittest.TestCase):
     def test_data_dirs(self):

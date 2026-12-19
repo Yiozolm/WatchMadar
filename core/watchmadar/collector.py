@@ -64,6 +64,14 @@ _CACHE_STALE_TTL = 180.0
 _CACHE_GEN = 0
 
 
+def _connected_cache_ttl() -> float:
+    """Keep cache TTL shorter than the configured refresh interval (e.g. 15 s / 30 s)."""
+    refresh_ms = settings.CURRENT.refresh_ms
+    if refresh_ms > 0:
+        return min(_CACHE_TTL_CONNECTED, max(refresh_ms / 1000.0 * 0.8, 5.0))
+    return _CACHE_TTL_CONNECTED
+
+
 def disconnected_payload(error: str = "") -> dict:
     return {
         "cluster": {
@@ -611,7 +619,7 @@ def load_metrics_response(force: bool = False, accept_gzip: bool = False) -> tup
         cached = _CACHE["payload"]
         if not force and cached is not None:
             connected = bool(cached.get("cluster", {}).get("connected"))
-            ttl = _CACHE_TTL_CONNECTED if connected else _CACHE_TTL_DISCONNECTED
+            ttl = _connected_cache_ttl() if connected else _CACHE_TTL_DISCONNECTED
             age = now - _CACHE["at"]
             if age < ttl:
                 _sync_cache_du_locked()

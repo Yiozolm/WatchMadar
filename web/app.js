@@ -1637,6 +1637,15 @@ function renderJobRowHtml(job, sshUser = "") {
     : `总优先级 ${prio} = 公平份额(FairShare) ${bd.fairshare} + 分区(Partition) ${bd.partition} + 排队时长(Age) ${bd.age}`;
   const ownerTitle = isEn() ? `Click to filter jobs by ${job.owner}` : `点击只看 ${job.owner} 的任务`;
   const timeText = job.time_limit ? `${escapeHtml(job.elapsed)} / <span style="color:var(--muted-2)">${escapeHtml(job.time_limit)}</span>` : escapeHtml(job.elapsed);
+  const taskCount = Number(job.task_count) || 1;
+  const gpuCell =
+    taskCount > 1
+      ? `<span title="${escapeHtml(
+          isEn()
+            ? `${taskCount} pending array tasks × ${job.gpus} GPU each (${job.gpus * taskCount} GPUs total)`
+            : `${taskCount} 个数组子任务 × 每任务 ${job.gpus} 卡 (共 ${job.gpus * taskCount} 卡)`
+        )}">${job.gpus}<small style="color:var(--muted)">×${taskCount}</small></span>`
+      : `${job.gpus}`;
   const rowStyle = isMine
     ? `style="background:rgba(56,214,161,.04)"`
     : isTeammate
@@ -1648,7 +1657,7 @@ function renderJobRowHtml(job, sshUser = "") {
     <td class="owner"><span class="owner-link" data-select-member="${escapeHtml(job.owner)}" title="${escapeHtml(ownerTitle)}">${escapeHtml(job.owner)}</span>${acctHtml}${relationHtml}</td>
     <td>${escapeHtml(job.partition)}</td>
     <td>${nodeCell}</td>
-    <td>${job.gpus}</td>
+    <td>${gpuCell}</td>
     <td title="${escapeHtml(prioTooltip)}">
       <div class="prio-cell-wrap">
         <div class="prio-cell-top"><strong>${prio}</strong><small>${bd.fairshare}+${bd.partition}+${bd.age}</small></div>
@@ -2158,6 +2167,8 @@ function renderPriorityPage() {
     let gAhead = 0;
     ladderItems = pendingIndiv
       .map((j) => {
+        const tasks = Number(j.task_count) || 1;
+        const demandGpus = (Number(j.gpus) || 0) * tasks;
         const item = {
           owner: j.owner,
           account: j.account,
@@ -2168,8 +2179,8 @@ function renderPriorityPage() {
           is_mine: Boolean(j.is_mine || (sshUser && j.owner === sshUser)),
           is_group: Boolean(j.is_group),
           is_teammate: Boolean(j.is_teammate),
-          job_count: 1,
-          total_gpus: j.gpus,
+          job_count: tasks,
+          total_gpus: demandGpus,
           sample_job_id: j.id,
           sample_job_name: j.name,
           time_limit: j.time_limit,
@@ -2177,7 +2188,7 @@ function renderPriorityPage() {
           gpus_ahead: gAhead,
           eligible_rank: j.eligible ? ++rk : null,
         };
-        if (j.eligible) gAhead += j.gpus;
+        if (j.eligible) gAhead += demandGpus;
         return item;
       })
       .filter((item) => {
