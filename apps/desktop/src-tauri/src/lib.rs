@@ -7,13 +7,15 @@
 //! window closed. All cluster logic stays in the core, so the browser version
 //! and this app always show the same data.
 
+mod autostart;
+mod notify;
 mod sidecar;
 mod status;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
     AppHandle, Manager, RunEvent, WindowEvent,
@@ -22,6 +24,7 @@ use tauri_plugin_opener::OpenerExt;
 
 pub(crate) const MAIN_WINDOW: &str = "main";
 pub(crate) const TRAY_ID: &str = "main";
+const RELEASES_URL: &str = "https://github.com/Yiozolm/WatchMadar/releases";
 
 /// Without a tray icon (e.g. a Linux desktop with no status area) a hidden
 /// window could not be brought back, so closing it quits the app instead.
@@ -38,6 +41,11 @@ pub fn run() {
             match build_tray(app.handle()) {
                 Ok(()) => TRAY_AVAILABLE.store(true, Ordering::SeqCst),
                 Err(err) => eprintln!("[madar-desktop] no tray icon, closing the window will quit: {err}"),
+            }
+            if autostart::should_start_minimized() && TRAY_AVAILABLE.load(Ordering::SeqCst) {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                    let _ = window.hide();
+                }
             }
             sidecar::start(app.handle().clone());
             status::start(app.handle().clone());
@@ -81,9 +89,23 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let browser = MenuItem::with_id(app, "browser", "在浏览器中打开 (Open in Browser)", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "立即刷新数据 (Refresh Now)", true, None::<&str>)?;
     let folder = MenuItem::with_id(app, "folder", "打开配置目录 (Settings Folder)", true, None::<&str>)?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "开机静默自启 (Launch at Login)",
+        true,
+        autostart::is_enabled(),
+        None::<&str>,
+    )?;
+    let releases = MenuItem::with_id(app, "releases", "查看版本更新 (GitHub Releases)", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 (Quit)", true, None::<&str>)?;
+    let sep_top = PredefinedMenuItem::separator(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &browser, &refresh, &folder, &separator, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &browser, &refresh, &folder, &sep_top, &autostart_item, &releases, &separator, &quit],
+    )?;
+    let autostart_for_menu = autostart_item.clone();
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon()?)
@@ -92,11 +114,23 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         // macOS: a click opens the menu, as for every menu-bar item.
         // Windows / Linux: left click opens the dashboard, right click the menu.
         .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_menu_event(|app, event| match event.id.as_ref() {
+        .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
             "browser" => open_in_browser(app),
             "refresh" => refresh_now(app),
             "folder" => open_settings_folder(app),
+            "autostart" => {
+                let target = autostart_for_menu
+                    .is_checked()
+                    .unwrap_or_else(|_| !autostart::is_enabled());
+                if let Err(err) = autostart::set_enabled(target) {
+                    eprintln!("[madar-desktop] failed to toggle autostart: {err}");
+                    let _ = autostart_for_menu.set_checked(autostart::is_enabled());
+                }
+            }
+            "releases" => {
+                let _ = app.opener().open_url(RELEASES_URL, None::<&str>);
+            }
             "quit" => app.exit(0),
             _ => {}
         })

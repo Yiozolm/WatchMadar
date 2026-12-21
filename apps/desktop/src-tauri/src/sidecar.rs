@@ -5,14 +5,22 @@
 //! locations. It exits by itself when its stdin closes, which happens when
 //! this app exits for any reason, so no orphaned collector is left behind.
 
+#[cfg(any(feature = "embedded-sidecar", test))]
 use std::fmt::Write as _;
+#[cfg(any(feature = "embedded-sidecar", test))]
 use std::fs::{self, File};
+#[cfg(any(feature = "embedded-sidecar", test))]
 use std::io::{self, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::Path;
+#[cfg(any(feature = "embedded-sidecar", test))]
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(feature = "embedded-sidecar", test))]
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
 use serde::Deserialize;
+#[cfg(any(feature = "embedded-sidecar", test))]
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime, Url, Webview};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
@@ -38,9 +46,11 @@ const READY_PREFIX: &str = "WATCHMADAR_READY ";
 const FIRST_PORT: &str = "8766";
 /// Lines of core output kept for the error message if it dies.
 const KEEP_LINES: usize = 12;
+#[cfg(any(feature = "embedded-sidecar", test))]
 const CACHE_PREFIX: &str = "watchmadar-core-";
 #[cfg(feature = "embedded-sidecar")]
 const SPAWN_RETRY_DELAYS_MS: &[u64] = &[100, 200, 400, 800, 1000];
+#[cfg(any(feature = "embedded-sidecar", test))]
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize)]
@@ -243,13 +253,13 @@ fn spawn_extracted_with_retry(
 }
 
 /// File name of the cached sidecar binary inside the per-user cache folder.
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn cached_sidecar_name(version: &str, sha256_hex: &str) -> String {
     let short = &sha256_hex[..12.min(sha256_hex.len())];
     format!("{CACHE_PREFIX}{version}-{short}{}", std::env::consts::EXE_SUFFIX)
 }
 
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn sha256_hex_from_reader(mut reader: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -268,12 +278,12 @@ fn sha256_hex_from_reader(mut reader: impl Read) -> io::Result<String> {
     Ok(out)
 }
 
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn sha256_file(path: &Path) -> io::Result<String> {
     sha256_hex_from_reader(BufReader::new(File::open(path)?))
 }
 
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn is_valid_cached_file(path: &Path, expected_len: u64, expected_sha256: &str) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -286,7 +296,7 @@ fn is_valid_cached_file(path: &Path, expected_len: u64, expected_sha256: &str) -
 
 /// Reuse a verified cached copy without touching `bytes()`, or atomically
 /// extract a fresh copy and prune stale sidecar versions.
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn ensure_extracted_sidecar<F>(
     cache_dir: &Path,
     version: &str,
@@ -347,7 +357,7 @@ where
     Ok(target)
 }
 
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn cleanup_stale_sidecars(cache_dir: &Path, keep: &Path) {
     let keep_name = keep.file_name();
     let Ok(entries) = fs::read_dir(cache_dir) else {
@@ -366,7 +376,7 @@ fn cleanup_stale_sidecars(cache_dir: &Path, keep: &Path) {
 
 /// Antivirus real-time scanning on Windows can momentarily hold a newly written
 /// executable with ERROR_SHARING_VIOLATION (32) right before CreateProcess.
-#[allow(dead_code)]
+#[cfg(any(feature = "embedded-sidecar", test))]
 fn is_retryable_spawn_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("os error 32")

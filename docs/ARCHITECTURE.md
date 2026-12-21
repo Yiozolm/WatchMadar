@@ -49,7 +49,9 @@ WatchMadar/
 │   └── src-tauri/               Rust：窗口、菜单栏/托盘、单实例、sidecar 管理
 │       ├── src/lib.rs           应用骨架、托盘菜单
 │       ├── src/sidecar.rs       启动 / 监控 / 停止 Python 核心
-│       ├── src/status.rs        菜单栏标题：空闲 GPU、我的任务
+│       ├── src/status.rs        菜单栏标题：空闲 GPU、我的任务、后台事件轮询
+│       ├── src/autostart.rs     开机静默自启（Windows 注册表 / macOS LaunchAgent / Linux XDG）
+│       ├── src/notify.rs        跨平台原生系统通知
 │       └── binaries/            各平台构建出的 watchmadar-core-<target>（不入库）
 ├── packaging/
 │   ├── common.py                PyInstaller 公共配置（资源、排除模块、版本号）

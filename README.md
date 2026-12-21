@@ -83,8 +83,12 @@ python server.py
 服务提供：
 
 - `GET /api/metrics`：当前 JSON 数据（`?force=1` 立即重新采集）
+- `GET /api/jobs/history`：近 N 天个人历史作业与资源效率复盘（`sacct` 只读聚合）
+- `GET /api/jobs/inspect`：个人单任务详细配置与 `stdout` / `stderr` 日志末尾只读预览
+- `GET /api/events` / `POST /api/events/test`：状态迁移通知队列与本机通知测试
+- `GET /api/version`：当前版本号与 GitHub Releases 地址
 - `GET /health`：健康检查
-- `GET /api/settings` / `POST /api/settings`：读取 / 保存采集设置
+- `GET /api/settings` / `POST /api/settings`：读取 / 保存采集与通知设置
 - `POST /api/test-connection`：用给定（未保存）的 SSH 设置试连一次，返回登录用户、登录节点、耗时或失败原因
 
 ## 开发与测试

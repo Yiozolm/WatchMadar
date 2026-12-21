@@ -53,6 +53,7 @@ pub fn start(app: AppHandle) {
     let spawned = std::thread::Builder::new().name("madar-status".into()).spawn(move || {
         let mut force = false;
         let mut last_interval: Option<u64> = None;
+        let mut last_event_seq: u64 = 0;
         loop {
             let wait_ms = match sidecar::ready(&app) {
                 Some(ready) => {
@@ -61,12 +62,12 @@ pub fn start(app: AppHandle) {
                     let interval = if last_interval == Some(0) && !force {
                         let current = refresh_interval_ms(ready.port).unwrap_or(0);
                         if current > 0 {
-                            update(&app, ready.port, false).unwrap_or(current)
+                            update(&app, ready.port, false, &mut last_event_seq).unwrap_or(current)
                         } else {
                             0
                         }
                     } else {
-                        update(&app, ready.port, force)
+                        update(&app, ready.port, force, &mut last_event_seq)
                             .or_else(|| refresh_interval_ms(ready.port))
                             .unwrap_or(DEFAULT_INTERVAL_MS)
                     };
@@ -97,11 +98,17 @@ pub fn show_error<R: Runtime>(app: &AppHandle<R>, message: &str) {
     );
 }
 
-fn update<R: Runtime>(app: &AppHandle<R>, port: u16, force: bool) -> Option<u64> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ResponseHeaders {
+    refresh_ms: Option<u64>,
+    latest_event_seq: Option<u64>,
+}
+
+fn update<R: Runtime>(app: &AppHandle<R>, port: u16, force: bool, last_event_seq: &mut u64) -> Option<u64> {
     let path = if force { "/api/metrics?force=1" } else { "/api/metrics" };
-    let (payload, refresh_ms) = match get_json_with_refresh(port, path) {
-        Some((payload, header_ms)) => (Some(payload), header_ms),
-        None => (None, None),
+    let (payload, headers) = match get_json_with_headers(port, path) {
+        Some((payload, hdrs)) => (Some(payload), hdrs),
+        None => (None, ResponseHeaders::default()),
     };
     let (title, tooltip, badge) = match payload.as_ref() {
         Some(data) => describe(data),
@@ -112,7 +119,46 @@ fn update<R: Runtime>(app: &AppHandle<R>, port: u16, force: bool) -> Option<u64>
         ),
     };
     set_tray(app, &title, &tooltip, badge);
-    refresh_ms
+    if let Some(seq) = headers.latest_event_seq {
+        if seq > *last_event_seq {
+            deliver_pending_events(port, last_event_seq, seq);
+        }
+    }
+    headers.refresh_ms
+}
+
+fn deliver_pending_events(port: u16, last_event_seq: &mut u64, hint_seq: u64) {
+    let path = format!("/api/events?since={}", *last_event_seq);
+    let Some(body) = get_json(port, &path) else {
+        return;
+    };
+    for (title, text) in extract_event_notifications(&body) {
+        crate::notify::send(&title, &text);
+    }
+    *last_event_seq = body["latest_seq"].as_u64().unwrap_or(hint_seq).max(*last_event_seq);
+}
+
+fn extract_event_notifications(body: &Value) -> Vec<(String, String)> {
+    let mut notes = Vec::new();
+    let Some(events) = body["events"].as_array() else {
+        return notes;
+    };
+    for ev in events {
+        let title = ev["title_zh"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| ev["title_en"].as_str())
+            .unwrap_or("Madar HPC Monitor");
+        let text = ev["body_zh"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| ev["body_en"].as_str())
+            .unwrap_or("");
+        if !text.is_empty() {
+            notes.push((title.to_string(), text.to_string()));
+        }
+    }
+    notes
 }
 
 fn format_eta(seconds: i64) -> String {
@@ -276,28 +322,24 @@ fn refresh_interval_ms(port: u16) -> Option<u64> {
 }
 
 fn get_json(port: u16, path: &str) -> Option<Value> {
-    get_json_with_refresh(port, path).map(|(value, _)| value)
+    get_json_with_headers(port, path).map(|(value, _)| value)
 }
 
-fn get_json_with_refresh(port: u16, path: &str) -> Option<(Value, Option<u64>)> {
+fn get_json_with_headers(port: u16, path: &str) -> Option<(Value, ResponseHeaders)> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
     // A probe can take a while: the SSH timeout is up to 60 s, plus the queries.
     stream.set_read_timeout(Some(Duration::from_secs(120))).ok()?;
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nX-WatchMadar-Client: desktop\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).ok()?;
-    parse_response_with_refresh(&response)
+    parse_response_with_headers(&response)
 }
 
-fn parse_response(response: &[u8]) -> Option<Value> {
-    parse_response_with_refresh(response).map(|(value, _)| value)
-}
-
-fn parse_response_with_refresh(response: &[u8]) -> Option<(Value, Option<u64>)> {
+fn parse_response_with_headers(response: &[u8]) -> Option<(Value, ResponseHeaders)> {
     let split = response.windows(4).position(|window| window == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..split]).ok()?;
     let mut lines = head.lines();
@@ -305,16 +347,19 @@ fn parse_response_with_refresh(response: &[u8]) -> Option<(Value, Option<u64>)> 
     if !status_ok {
         return None;
     }
-    let mut refresh_ms = None;
+    let mut headers = ResponseHeaders::default();
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("x-refresh-ms") {
-                refresh_ms = value.trim().parse::<u64>().ok();
+            let trimmed_name = name.trim();
+            if trimmed_name.eq_ignore_ascii_case("x-refresh-ms") {
+                headers.refresh_ms = value.trim().parse::<u64>().ok();
+            } else if trimmed_name.eq_ignore_ascii_case("x-latest-event-seq") {
+                headers.latest_event_seq = value.trim().parse::<u64>().ok();
             }
         }
     }
     let value = serde_json::from_slice(&response[split + 4..]).ok()?;
-    Some((value, refresh_ms))
+    Some((value, headers))
 }
 
 fn shorten(text: &str, max_chars: usize) -> String {
@@ -385,12 +430,33 @@ mod tests {
 
     #[test]
     fn parses_only_successful_http_responses() {
-        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Refresh-Ms: 15000\r\n\r\n{\"refresh_ms\": 30000}";
-        let (val, header_ms) = parse_response_with_refresh(ok).unwrap();
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Refresh-Ms: 15000\r\nX-Latest-Event-Seq: 7\r\n\r\n{\"refresh_ms\": 30000}";
+        let (val, hdrs) = parse_response_with_headers(ok).unwrap();
         assert_eq!(val["refresh_ms"], 30000);
-        assert_eq!(header_ms, Some(15000));
-        assert!(parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n{}").is_none());
-        assert!(parse_response(b"garbage").is_none());
+        assert_eq!(hdrs.refresh_ms, Some(15000));
+        assert_eq!(hdrs.latest_event_seq, Some(7));
+        assert!(parse_response_with_headers(b"HTTP/1.1 404 Not Found\r\n\r\n{}").is_none());
+        assert!(parse_response_with_headers(b"garbage").is_none());
+    }
+
+    #[test]
+    fn extracts_non_empty_notification_events() {
+        let payload = json!({
+            "ok": true,
+            "latest_seq": 2,
+            "events": [
+                {"title_zh": "▶ 任务已上机", "body_zh": "llama-ft 已在 gpu-01 启动"},
+                {"title_zh": "", "title_en": "Fallback Title", "body_zh": "", "body_en": "English body"}
+            ]
+        });
+        let notes = extract_event_notifications(&payload);
+        assert_eq!(
+            notes,
+            vec![
+                ("▶ 任务已上机".to_string(), "llama-ft 已在 gpu-01 启动".to_string()),
+                ("Fallback Title".to_string(), "English body".to_string()),
+            ]
+        );
     }
 
     #[test]
