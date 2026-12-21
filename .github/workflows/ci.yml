@@ -32,10 +32,43 @@ jobs:
       - name: Unit, runtime and API regression tests (offline fake cluster)
         run: python -m unittest discover -s tests -v
 
+  rust-test:
+    name: Desktop Rust tests (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          shared-key: desktop-test
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - name: Create stub sidecar binary for Cargo build script
+        shell: bash
+        run: |
+          host="$(rustc -vV | awk '/^host:/ { print $2 }')"
+          ext=""
+          [[ "$host" == *windows* ]] && ext=".exe"
+          mkdir -p apps/desktop/src-tauri/binaries
+          printf 'MZwatchmadar-sidecar-test-stub' > "apps/desktop/src-tauri/binaries/watchmadar-core-${host}${ext}"
+      - name: Run desktop shell unit tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Run desktop shell unit tests (embedded sidecar)
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features embedded-sidecar
+
   desktop:
     name: Desktop app (${{ matrix.name }})
-    needs: test
-    # Packaging takes a while: run it for version tags and on demand.
+    # Run in parallel with `test` and `rust-test`; `release` gates on all three.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
@@ -63,9 +96,20 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
       - uses: actions/checkout@v7
+      - name: Exclude build paths from Windows Defender real-time scan
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\Temp" -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/sidecar/build_sidecar.py
       - uses: actions/setup-node@v7
         with:
           node-version: 20
@@ -75,20 +119,26 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
+          shared-key: desktop-release
+      - name: Cache Tauri bundler tools (NSIS / linuxdeploy)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/tauri
+            ~/Library/Caches/tauri
+            ~/AppData/Local/tauri
+          key: tauri-tools-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+          restore-keys: |
+            tauri-tools-${{ runner.os }}-
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - name: Build the core sidecar (PyInstaller)
         run: |
           python -m pip install pyinstaller
           python packaging/sidecar/build_sidecar.py
-      - name: Run desktop shell unit tests
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-      - name: Run desktop shell unit tests (embedded sidecar)
-        if: runner.os == 'Windows'
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features embedded-sidecar
       - name: Build the app
         working-directory: apps/desktop
         env:
@@ -115,7 +165,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: desktop
+    needs: [test, rust-test, desktop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
