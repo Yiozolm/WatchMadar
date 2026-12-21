@@ -478,3 +478,56 @@ body.light .check-card, body.light .settings-version-bar { background:#f5f9fb; b
 body.light .check-card:hover { background:#ebf3f6; border-color:#7396a6; }
 body.light .update-pill { background:rgba(11,138,96,.1); border-color:rgba(11,138,96,.38); }
 @media (max-width:1150px) { .notify-checks-row { grid-template-columns:1fr; } }
+
+/* v1.6 Offline Snapshot Banner, 7x24h Tidal Heatmap & Quota Growth Forecast */
+.offline-banner { display:flex; justify-content:space-between; align-items:center; gap:10px 16px; flex-wrap:wrap; margin-bottom:14px; padding:10px 14px; border-radius:10px; border:1px solid rgba(255,180,106,.42); background:rgba(255,180,106,.11); color:var(--text); }
+.offline-banner[hidden] { display:none !important; }
+.offline-banner-copy { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.offline-banner-copy strong { font-size:12px; color:var(--orange); font-weight:600; }
+.offline-banner-copy span { font-size:11px; color:var(--text-2); overflow-wrap:anywhere; }
+.offline-banner-actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+.connection.snapshot i, .refresh-state.snapshot i, .cluster-badge.snapshot .pulse, .storage-health.snapshot i { background:var(--orange) !important; box-shadow:0 0 0 4px rgba(255,180,106,.16) !important; }
+.connection.snapshot strong, .refresh-state.snapshot small, .cluster-badge.snapshot strong, .storage-health.snapshot { color:var(--orange) !important; }
+.status-pill.snapshot { color:var(--orange); background:rgba(255,180,106,.14); }
+
+.gpu-heatmap-panel { margin-top:16px; height:auto; }
+.heatmap-summary-row { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin:12px 0 10px; font-size:11.5px; color:var(--text-2); }
+.hm-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; border:1px solid var(--border); background:rgba(7,20,31,.42); font-size:11px; }
+.hm-chip strong { color:var(--text); font-weight:600; }
+.hm-chip.good strong { color:var(--green); }
+.hm-chip.busy strong { color:var(--orange); }
+.heatmap-wrap { overflow-x:auto; padding-bottom:4px; }
+.heatmap-grid { display:grid; grid-template-columns:42px repeat(24, minmax(18px, 1fr)); gap:3px; min-width:560px; align-items:center; }
+.hm-hour-label { font-size:9.5px; color:var(--muted); text-align:center; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding-bottom:2px; }
+.hm-day-label { font-size:10.5px; color:var(--text-2); font-weight:500; padding-right:4px; text-align:right; }
+.hm-cell { height:22px; border-radius:4px; background:rgba(164,198,224,.07); border:1px solid rgba(164,198,224,.06); cursor:default; transition:transform .12s ease, border-color .12s ease; }
+.hm-cell.has-data:hover { transform:scale(1.12); border-color:rgba(255,255,255,.45); z-index:2; position:relative; }
+.hm-legend { display:inline-flex; align-items:center; gap:6px; font-size:10.5px; color:var(--muted); }
+.hm-swatch { display:inline-block; width:12px; height:12px; border-radius:3px; }
+
+.storage-trend-section { flex:0 0 auto; margin-top:16px; }
+.storage-trend-section .panel { height:auto; }
+.quota-trend-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:11px; margin-top:12px; }
+.quota-trend-card { padding:12px 13px; border-radius:10px; border:1px solid var(--border); background:rgba(7,20,31,.44); display:grid; gap:7px; }
+.quota-trend-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.quota-trend-head strong { font-size:12.5px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.quota-trend-head small { font-size:10px; color:var(--muted); flex:0 0 auto; }
+.quota-trend-main { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.quota-trend-stats { display:grid; gap:2px; min-width:0; }
+.quota-trend-rate { font:600 13.5px/1.2 "Space Grotesk",sans-serif; color:var(--text); }
+.quota-trend-eta { font-size:11px; color:var(--muted); }
+.quota-trend-eta.safe { color:var(--green); }
+.quota-trend-eta.warn { color:var(--orange); }
+.quota-trend-eta.danger { color:var(--danger); }
+.quota-trend-spark { width:92px; height:28px; flex:0 0 auto; opacity:.9; }
+.quota-trend-spark svg { width:100%; height:100%; overflow:visible; }
+.quota-trend-foot { font-size:10px; color:var(--muted-2); }
+.settings-runtime-meta { font-family:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace; font-size:11px; color:var(--text-2); }
+.settings-runtime-meta[hidden] { display:none !important; }
+
+body.light .offline-banner { background:rgba(230,138,0,.1); border-color:rgba(230,138,0,.38); }
+body.light .offline-banner-copy strong { color:#b36200; }
+body.light .hm-chip, body.light .quota-trend-card { background:#f5f9fb; border-color:var(--border); }
+body.light .hm-cell { background:rgba(15,35,55,.06); border-color:rgba(15,35,55,.06); }
+body.light .hm-cell.has-data:hover { border-color:rgba(15,35,55,.45); }
+body.light .connection.snapshot strong, body.light .refresh-state.snapshot small, body.light .cluster-badge.snapshot strong, body.light .storage-health.snapshot, body.light .status-pill.snapshot { color:#b36200 !important; }

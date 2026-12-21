@@ -56,6 +56,10 @@ const state = {
   releasesUrl: "https://github.com/Yiozolm/WatchMadar/releases",
   releasesApi: "https://api.github.com/repos/Yiozolm/WatchMadar/releases/latest",
   latestRelease: null,
+  insights: null,
+  insightsFetchedAt: 0,
+  heatmapDays: 30,
+  heatmapMetric: "idle",
 };
 
 // .app-shell is scaled with CSS zoom on large screens. Chromium applies zoom to
@@ -383,6 +387,19 @@ const I18N_EN = {
   "set.testBtn": "Test Connection",
   "set.forceRefreshBtn": "Force Refresh Now",
   "set.saveBtn": "Save & Apply Settings",
+  "offline.title": "Offline · Showing Saved Snapshot",
+  "offline.retryBtn": "↻ Retry Connection",
+  "offline.settingsBtn": "Settings",
+  "hm.title": "Madar 7×24h Busy/Idle Tidal Heatmap",
+  "hm.metricIdle": "Idle GPUs",
+  "hm.metricUtil": "Util %",
+  "hm.metricQueued": "Queued",
+  "hm.days7": "Last 7d",
+  "hm.days30": "Last 30d",
+  "hm.days90": "Last 90d",
+  "hm.footDefault": "Aggregated in local timezone (5-min sampling, retained 90d in local SQLite)",
+  "st.trendTitle": "Storage Growth Rate & ETA to Full",
+  "st.trendNote": "Linear fit over the last 14 days of local samples",
 };
 
 const REASON_LABELS_ZH = {
@@ -726,11 +743,301 @@ function formatProbeMeta(cluster) {
   return cluster?.connected ? "SSH live" : t("点击配置", "Configure SSH");
 }
 
+const isLiveConnection = () => Boolean(state.data?.cluster?.connected && state.data?.cluster?.data_source === "ssh");
+const isOfflineSnapshot = () => Boolean(state.data?.cluster?.data_source === "snapshot");
+const hasRenderableData = () => isLiveConnection() || isOfflineSnapshot();
+
+function formatAgeShort(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) return isEn() ? `${s}s ago` : `${s} 秒前`;
+  const m = Math.round(s / 60);
+  if (m < 60) return isEn() ? `${m}m ago` : `${m} 分钟前`;
+  const h = Math.round(m / 60);
+  if (h < 48) return isEn() ? `${h}h ago` : `${h} 小时前`;
+  const d = Math.round(h / 24);
+  return isEn() ? `${d}d ago` : `${d} 天前`;
+}
+
+function renderOfflineBanner() {
+  const banner = $("#offlineSnapshotBanner");
+  if (!banner) return;
+  const show = isOfflineSnapshot();
+  banner.hidden = !show;
+  if (!show) return;
+  const cluster = state.data?.cluster || {};
+  const stamp = formatTime(cluster.snapshot_saved_at || cluster.last_updated);
+  const ageText = formatAgeShort(cluster.snapshot_age_seconds);
+  const reason = localizeBackendText(cluster.data_error) || t("未能连接集群服务器", "Cluster unreachable");
+  const detailEl = $("#offlineBannerDetail");
+  if (detailEl) {
+    detailEl.textContent = isEn()
+      ? `Last synced ${stamp} (${ageText}) · Reason: ${reason}`
+      : `上次同步于 ${stamp}（${ageText}）· 原因：${reason}`;
+  }
+}
+
+function renderQuotaSparkSvg(points, color) {
+  if (!Array.isArray(points) || points.length < 2) return "";
+  const vals = points.map((p) => Number(p.used_gb) || 0);
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = Math.max(max - min, 0.05);
+  const pts = vals
+    .map((v, i) => `${((i / (vals.length - 1)) * 100).toFixed(1)},${(25 - ((v - min) / span) * 20).toFixed(1)}`)
+    .join(" ");
+  return `<svg viewBox="0 0 100 28" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function renderQuotaTrends() {
+  const grid = $("#quotaTrendGrid");
+  if (!grid) return;
+  const qt = state.insights?.quota_trends;
+  const items = [];
+  if (qt?.home) items.push(qt.home);
+  if (Array.isArray(qt?.projects)) items.push(...qt.projects);
+  if (Array.isArray(qt?.project_dirs)) items.push(...qt.project_dirs);
+  if (!items.length) {
+    grid.innerHTML = `<div class="empty-state">${t("正在积累本地空间采样点，首次连接并持续运行后将自动估算日增长率与预计满额时间", "Collecting local storage samples; daily growth rate and ETA to full will appear after accumulating >= 1h of data.")}</div>`;
+    return;
+  }
+  grid.innerHTML = items
+    .map((item) => {
+      const label = escapeHtml(item.label || item.target_key);
+      const sizeStr = formatSizeText(item.latest_gb || 0);
+      const quotaStr = item.quota_gb > 0 ? ` / ${formatSizeText(item.quota_gb)}` : "";
+      let rateText = t("采集中…", "Collecting…");
+      let etaText = "";
+      let etaCls = "";
+      let stroke = "var(--blue)";
+      if (item.status === "collecting") {
+        etaText = isEn()
+          ? `${item.samples} samples (${item.span_hours}h span · needs ≥1h)`
+          : `已采样 ${item.samples} 次（跨度 ${item.span_hours} 小时 · 满 1 小时后估算）`;
+      } else if (item.trend === "flat") {
+        rateText = t("基本平稳", "Stable");
+        etaText = t("短期无增长风险", "No growth risk");
+        etaCls = "safe";
+        stroke = "var(--green)";
+      } else if (item.trend === "shrinking") {
+        rateText = isEn()
+          ? `${item.daily_gb.toFixed(2)} GB/d`
+          : `↓ ${Math.abs(item.daily_gb).toFixed(2)} GB/天`;
+        etaText = t("占用正在下降", "Usage decreasing");
+        etaCls = "safe";
+        stroke = "var(--green)";
+      } else {
+        const prefix = item.confidence === "low" ? "~" : "";
+        rateText = isEn()
+          ? `${prefix}+${item.daily_gb.toFixed(2)} GB/d`
+          : `${prefix}+${item.daily_gb.toFixed(2)} GB/天`;
+        stroke = "var(--orange)";
+        if (item.soft_eta_days !== null && item.soft_eta_days <= 30 && item.soft_eta_days >= 0) {
+          etaText = item.soft_eta_days === 0
+            ? t("已超出软配额", "Over soft quota")
+            : isEn()
+              ? `Soft limit in ~${item.soft_eta_days}d`
+              : `软配额预计约 ${item.soft_eta_days} 天触达`;
+          etaCls = item.soft_eta_days <= 7 ? "danger" : "warn";
+        } else if (item.eta_days === 0) {
+          etaText = t("已达配额上限", "At quota limit");
+          etaCls = "danger";
+          stroke = "var(--danger)";
+        } else if (item.eta_days !== null) {
+          if (item.eta_days > 365) {
+            etaText = t("预计 >365 天（安全）", ">365d remaining (safe)");
+            etaCls = "safe";
+          } else {
+            etaText = isEn() ? `Full in ~${item.eta_days}d` : `预计约 ${item.eta_days} 天满额`;
+            etaCls = item.eta_days <= 7 ? "danger" : item.eta_days <= 30 ? "warn" : "safe";
+            if (item.eta_days <= 7) stroke = "var(--danger)";
+          }
+        } else {
+          etaText = t("无硬配额上限（个人目录跟踪）", "Tracked personal subdir (no quota)");
+        }
+      }
+      const confBadge = item.confidence === "high"
+        ? t("高置信", "High")
+        : item.confidence === "medium"
+          ? t("中置信", "Med")
+          : item.confidence === "low"
+            ? t("初步估算", "Est.")
+            : `${item.samples} pts`;
+      const spark = renderQuotaSparkSvg(item.points, stroke);
+      return `<div class="quota-trend-card">
+        <div class="quota-trend-head">
+          <strong title="${label}">${label}</strong>
+          <small>${escapeHtml(confBadge)}</small>
+        </div>
+        <div class="quota-trend-main">
+          <div class="quota-trend-stats">
+            <span class="quota-trend-rate">${escapeHtml(rateText)}</span>
+            <span class="quota-trend-eta ${etaCls}">${escapeHtml(etaText)}</span>
+          </div>
+          <div class="quota-trend-spark">${spark}</div>
+        </div>
+        <div class="quota-trend-foot">${escapeHtml(sizeStr + quotaStr)} · ${item.samples} ${t("个采样点", "samples")} (${item.span_hours}h)</div>
+      </div>`;
+    })
+    .join("");
+}
+
+function heatmapCellColor(metric, value, maxVal) {
+  if (value === null || value === undefined || maxVal <= 0) return "";
+  const ratio = Math.max(0.08, Math.min(1, value / maxVal));
+  if (metric === "idle") {
+    return `rgba(56,214,161,${(0.14 + ratio * 0.78).toFixed(2)})`;
+  }
+  if (metric === "util") {
+    if (value >= 85) return `rgba(255,126,139,${(0.32 + ratio * 0.58).toFixed(2)})`;
+    return `rgba(255,180,106,${(0.16 + ratio * 0.72).toFixed(2)})`;
+  }
+  return `rgba(95,169,255,${(0.15 + ratio * 0.76).toFixed(2)})`;
+}
+
+function renderGpuHeatmap() {
+  const wrap = $("#gpuHeatmapGrid");
+  const summaryEl = $("#heatmapSummaryRow");
+  const legendEl = $("#heatmapLegend");
+  if (!wrap) return;
+  const hm = state.insights?.heatmap;
+  const dayNames = isEn()
+    ? ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    : ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+  if (!hm || !hm.total_samples) {
+    if (summaryEl) {
+      summaryEl.innerHTML = `<span class="hm-chip">${t("暂无历史采样 · 保持运行将每 5 分钟自动记录一次", "No historical samples yet · sampled every 5 min while running")}</span>`;
+    }
+    if (legendEl) legendEl.innerHTML = "";
+    wrap.innerHTML = `<div class="empty-state">${t("等待积累首批集群采样数据（写入本地 SQLite watchmadar.db，不占用远端资源）", "Waiting for initial cluster samples (saved locally to watchmadar.db).")}</div>`;
+    return;
+  }
+
+  const metric = state.heatmapMetric || "idle";
+  const cells = hm.cells || [];
+  const field = metric === "idle" ? "avg_usable_idle" : metric === "util" ? "avg_util" : "avg_queued";
+  const vals = cells.filter((c) => c.samples > 0 && c[field] !== null).map((c) => Number(c[field]) || 0);
+  const maxVal = metric === "util" ? 100 : Math.max(...vals, 1);
+
+  const fmtSlot = (slot) => {
+    if (!slot) return "—";
+    const hh = String(slot.hour).padStart(2, "0");
+    return `${dayNames[slot.day]} ${hh}:00`;
+  };
+  if (summaryEl) {
+    const bestHtml = hm.best_window
+      ? `<span class="hm-chip good">${t("最佳蹲卡", "Best Idle")}: <strong>${fmtSlot(hm.best_window)}</strong> (${hm.best_window.avg_usable_idle} ${t("卡", "GPUs")})</span>`
+      : "";
+    const peakHtml = hm.peak_window
+      ? `<span class="hm-chip busy">${t("最忙高峰", "Peak Load")}: <strong>${fmtSlot(hm.peak_window)}</strong> (${hm.peak_window.avg_util}%)</span>`
+      : "";
+    summaryEl.innerHTML = `${bestHtml}${peakHtml}<span class="hm-chip">${isEn() ? `${hm.total_samples} samples · ${hm.days_covered}d covered` : `共 ${hm.total_samples} 次采样 · 覆盖 ${hm.days_covered} 天 (${hm.span_hours}h)`}</span>`;
+  }
+
+  if (legendEl) {
+    const swLow = heatmapCellColor(metric, maxVal * 0.2, maxVal);
+    const swMid = heatmapCellColor(metric, maxVal * 0.55, maxVal);
+    const swHigh = heatmapCellColor(metric, maxVal * 0.95, maxVal);
+    const lbl = metric === "idle" ? t("少 → 多", "Low → High") : metric === "util" ? t("闲 → 满", "Idle → Full") : t("少 → 拥堵", "Low → Busy");
+    legendEl.innerHTML = `<span>${lbl}</span><i class="hm-swatch" style="background:${swLow}"></i><i class="hm-swatch" style="background:${swMid}"></i><i class="hm-swatch" style="background:${swHigh}"></i>`;
+  }
+
+  let html = '<div class="heatmap-grid"><span></span>';
+  for (let h = 0; h < 24; h += 1) {
+    html += `<span class="hm-hour-label">${String(h).padStart(2, "0")}</span>`;
+  }
+  for (let d = 0; d < 7; d += 1) {
+    html += `<span class="hm-day-label">${dayNames[d]}</span>`;
+    for (let h = 0; h < 24; h += 1) {
+      const cell = cells[d * 24 + h] || { samples: 0 };
+      if (!cell.samples) {
+        html += `<div class="hm-cell" title="${dayNames[d]} ${String(h).padStart(2, "0")}:00 · ${t("暂无采样", "No samples")}"></div>`;
+      } else {
+        const bg = heatmapCellColor(metric, cell[field], maxVal);
+        const tip = isEn()
+          ? `${dayNames[d]} ${String(h).padStart(2, "0")}:00 · Idle ${cell.avg_usable_idle} GPUs · Util ${cell.avg_util}% · Queued ${cell.avg_queued} (${cell.samples} samples)`
+          : `${dayNames[d]} ${String(h).padStart(2, "0")}:00 · 空闲 ${cell.avg_usable_idle} 卡 · 利用率 ${cell.avg_util}% · 排队 ${cell.avg_queued}（${cell.samples} 次采样）`;
+        html += `<div class="hm-cell has-data" style="background:${bg}" title="${escapeHtml(tip)}"></div>`;
+      }
+    }
+  }
+  html += "</div>";
+  wrap.innerHTML = html;
+}
+
+function renderSettingsRuntimeMeta() {
+  const el = $("#settingsRuntimeMeta");
+  if (!el) return;
+  if (!state.insights) {
+    el.hidden = true;
+    return;
+  }
+  const tr = state.insights.transport || {};
+  const db = state.insights.db || {};
+  const modeLabel = tr.mode === "persistent"
+    ? t("持久会话复用 (ssh -T)", "Persistent mux (ssh -T)")
+    : tr.mode === "controlmaster"
+      ? "OpenSSH ControlMaster"
+      : t("单次短连接", "One-shot SSH");
+  const fb = Number(tr.fallback_count) || 0;
+  const fbZh = fb > 0 ? `，回退 ${fb} 次` : "";
+  const fbEn = fb > 0 ? `, fallback ${fb}` : "";
+  const muxText = isEn()
+    ? `SSH: ${modeLabel} · connects ${tr.connect_count ?? 0}, reused ${tr.reused_calls ?? 0}${fbEn}`
+    : `SSH 通道：${modeLabel} · 建连 ${tr.connect_count ?? 0} 次，复用 ${tr.reused_calls ?? 0} 次${fbZh}`;
+  const dbText = db.enabled
+    ? isEn()
+      ? `SQLite: ${db.path_name} (${db.size_kb} KB · ${db.cluster_samples} cluster / ${db.quota_samples} quota samples)`
+      : `本地库：${db.path_name} (${db.size_kb} KB · 集群采样 ${db.cluster_samples} · 配额采样 ${db.quota_samples})`
+    : t("本地库：未启用（纯内存模式）", "SQLite: disabled (memory-only)");
+  el.textContent = `${muxText}   |   ${dbText}`;
+  el.hidden = false;
+}
+
+async function fetchOfflineSnapshot(liveError = "") {
+  try {
+    const resp = await fetch(`/api/snapshot?_=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) return null;
+    const body = await resp.json();
+    if (!body?.ok || !body.has_snapshot || !body.payload) return null;
+    return {
+      ...body.payload,
+      cluster: {
+        ...(body.payload.cluster || {}),
+        connected: false,
+        data_source: "snapshot",
+        data_error: liveError,
+        snapshot_saved_at: body.saved_at,
+        snapshot_age_seconds: body.age_seconds,
+      },
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function fetchInsights(force = false) {
+  const now = Date.now();
+  if (!force && state.insights && now - state.insightsFetchedAt < 45000) return;
+  try {
+    const tzOffset = -new Date().getTimezoneOffset();
+    const resp = await fetch(`/api/insights?days=${encodeURIComponent(state.heatmapDays)}&tz_offset=${encodeURIComponent(tzOffset)}&_=${now}`, { cache: "no-store" });
+    if (!resp.ok) return;
+    const body = await resp.json();
+    if (!body?.ok) return;
+    state.insights = body;
+    state.insightsFetchedAt = now;
+    if (state.activeView === "gpu") renderGpuHeatmap();
+    if (state.activeView === "storage") renderQuotaTrends();
+    if (state.activeView === "settings") renderSettingsRuntimeMeta();
+  } catch (_) {}
+}
+
 function renderSpark() {
   const el = $("#utilSpark");
   if (!el) return;
   const cluster = state.data?.cluster;
-  if (!cluster?.connected) {
+  if (!hasRenderableData()) {
     el.innerHTML = "";
     return;
   }
@@ -907,8 +1214,8 @@ function getNodeBadgeInfo(node) {
 
 function updatePageHeader() {
   const meta = VIEW_META[state.activeView] || VIEW_META.overview;
-  const isLive = Boolean(state.data?.cluster?.connected && state.data?.cluster?.data_source === "ssh");
-  const sshUser = isLive ? userLabel(state.data?.storage?.user) : "User";
+  const hasData = hasRenderableData();
+  const sshUser = hasData ? userLabel(state.data?.storage?.user) : "User";
   $("#pageTitle").textContent = meta.title();
   $("#pageEyebrow").textContent = meta.eyebrow;
   $("#pageHeading").innerHTML = meta.headingHtml(sshUser);
@@ -918,21 +1225,30 @@ function updatePageHeader() {
 function renderGlobalChrome() {
   if (!state.data) return;
   const { cluster, storage, gpus = [] } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
+  const isLive = isLiveConnection();
+  const isSnap = isOfflineSnapshot();
+  const hasData = isLive || isSnap;
   const intervalLabel = formatIntervalLabel(state.refreshMs);
   const disconnText = t("未连接", "Disconnected");
+  const snapText = t("离线快照", "Offline Snapshot");
 
-  $("#sidebarConnection")?.classList.toggle("disconnected", !isLive);
-  $("#topRefreshState")?.classList.toggle("disconnected", !isLive);
-  $("#clusterBadge")?.classList.toggle("disconnected", !isLive);
+  $("#sidebarConnection")?.classList.toggle("disconnected", !hasData);
+  $("#sidebarConnection")?.classList.toggle("snapshot", isSnap);
+  $("#topRefreshState")?.classList.toggle("disconnected", !hasData);
+  $("#topRefreshState")?.classList.toggle("snapshot", isSnap);
+  $("#clusterBadge")?.classList.toggle("disconnected", !hasData);
+  $("#clusterBadge")?.classList.toggle("snapshot", isSnap);
 
-  $("#collectorStatus").textContent = isLive ? t("已连接", "Connected") : disconnText;
+  $("#collectorStatus").textContent = isLive ? t("已连接", "Connected") : isSnap ? snapText : disconnText;
   $("#collectorDetail").textContent = isLive
     ? `Slurm probe · ${intervalLabel}`
-    : localizeBackendText(cluster.data_error) || t("未能获取到服务器数据", "Failed to fetch server metrics");
+    : isSnap
+      ? formatAgeShort(cluster.snapshot_age_seconds)
+      : localizeBackendText(cluster.data_error) || t("未能获取到服务器数据", "Failed to fetch server metrics");
+  renderOfflineBanner();
   updatePageHeader();
 
-  if (!isLive) {
+  if (!hasData) {
     $("#sidebarUser").textContent = "SSH User";
     $("#sidebarHome").textContent = disconnText;
     $("#gpuNavCount").textContent = "—";
@@ -966,13 +1282,16 @@ function renderGlobalChrome() {
   $("#jobNavCount").textContent = cluster.active_jobs + cluster.queued_jobs;
   $("#priorityNavBadge").textContent = myPrio ? `${myPrio}` : "—";
   $("#storageNavCount").textContent = isInitialScan ? "…" : `${Math.round(usedQuotaPct)}%`;
-  $("#lastUpdated").textContent = formatTime(cluster.last_updated);
-  $("#uptime").textContent = formatProbeMeta(cluster);
+  $("#lastUpdated").textContent = isSnap ? `${snapText} · ${formatTime(cluster.snapshot_saved_at || cluster.last_updated)}` : formatTime(cluster.last_updated);
+  $("#uptime").textContent = isSnap ? formatAgeShort(cluster.snapshot_age_seconds) : formatProbeMeta(cluster);
   if ($("#clusterBadge")) {
-    $("#clusterBadge").title = t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
+    $("#clusterBadge").title = isSnap
+      ? t("离线快照模式，点击前往采集设置", "Offline snapshot mode; click to open SSH settings")
+      : t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
   }
-  $("#clusterStatus").textContent =
-    maintCount > 0
+  $("#clusterStatus").textContent = isSnap
+    ? snapText
+    : maintCount > 0
       ? isEn()
         ? `Healthy (${maintCount} maint)`
         : `运行正常 (${maintCount}卡维护)`
@@ -983,12 +1302,18 @@ function renderGlobalChrome() {
 
 function renderStatsAndOverview() {
   const { cluster, storage, gpus = [] } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
+  const isLive = hasRenderableData();
+  const isSnap = isOfflineSnapshot();
   const intervalLabel = formatIntervalLabel(state.refreshMs);
   const disconnText = t("未连接", "Disconnected");
 
   $("#storageHealthState")?.classList.toggle("disconnected", !isLive);
-  $("#metricNote").textContent = isLive ? `Slurm GPU allocation · ${intervalLabel}` : disconnText;
+  $("#storageHealthState")?.classList.toggle("snapshot", isSnap);
+  $("#metricNote").textContent = isSnap
+    ? t("离线快照（只读缓存）", "Offline snapshot (cached)")
+    : isLive
+      ? `Slurm GPU allocation · ${intervalLabel}`
+      : disconnText;
 
   if (!isLive) {
     $("#gpuOnline").textContent = "—";
@@ -1296,13 +1621,18 @@ function renderStatsAndOverview() {
     $("#ovStorageMountLabel").textContent = isEn() ? `Mount ${storage.mount || "/home"}` : `挂载卷 ${storage.mount || "/home"}`;
   }
 
-  $("#lastUpdated").textContent = formatTime(cluster.last_updated);
-  $("#uptime").textContent = formatProbeMeta(cluster);
+  $("#lastUpdated").textContent = isSnap
+    ? `${t("离线快照", "Offline Snapshot")} · ${formatTime(cluster.snapshot_saved_at || cluster.last_updated)}`
+    : formatTime(cluster.last_updated);
+  $("#uptime").textContent = isSnap ? formatAgeShort(cluster.snapshot_age_seconds) : formatProbeMeta(cluster);
   if ($("#clusterBadge")) {
-    $("#clusterBadge").title = t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
+    $("#clusterBadge").title = isSnap
+      ? t("离线快照模式，点击前往采集设置", "Offline snapshot mode; click to open SSH settings")
+      : t("点击查看 GPU 节点与维护状态", "Click to inspect GPU nodes & maintenance status");
   }
-  $("#clusterStatus").textContent =
-    maintCount > 0
+  $("#clusterStatus").textContent = isSnap
+    ? t("离线快照", "Offline Snapshot")
+    : maintCount > 0
       ? isEn()
         ? `Healthy (${maintCount} maint)`
         : `运行正常 (${maintCount}卡维护)`
@@ -1313,10 +1643,16 @@ function renderStatsAndOverview() {
 }
 
 function renderGpusPage() {
+  renderGpuHeatmap();
   const { cluster, gpus = [] } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
+  const isLive = hasRenderableData();
+  const isSnap = isOfflineSnapshot();
   const intervalLabel = formatIntervalLabel(state.refreshMs);
-  $("#gpuPageMetricNote").textContent = isLive ? `Slurm GPU allocation · ${intervalLabel}` : t("未连接", "Disconnected");
+  $("#gpuPageMetricNote").textContent = isSnap
+    ? t("离线快照（只读缓存）", "Offline snapshot (cached)")
+    : isLive
+      ? `Slurm GPU allocation · ${intervalLabel}`
+      : t("未连接", "Disconnected");
   if (!isLive) {
     $("#gpuPageOnline").textContent = "—";
     $("#gpuPageTotal").textContent = "—";
@@ -1929,10 +2265,13 @@ function renderProjectStorage(project, sshUser = "") {
 }
 
 function renderStoragePage() {
+  renderQuotaTrends();
   const { cluster, storage } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
+  const isLive = hasRenderableData();
+  const isSnap = isOfflineSnapshot();
   const disconnText = t("未连接", "Disconnected");
   $("#storageDetailHealth")?.classList.toggle("disconnected", !isLive);
+  $("#storageDetailHealth")?.classList.toggle("snapshot", isSnap);
   renderProjectStorage(isLive ? storage.project : null, storage.user || "");
   if (!isLive) {
     $("#stPageUsed").textContent = "—";
@@ -2233,7 +2572,7 @@ function syncJobFilterButtons() {
 
 function renderJobsPage() {
   const { cluster, jobs = [], storage, priority } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
+  const isLive = hasRenderableData();
   const disconnText = t("未连接", "Disconnected");
   if (!isLive) {
     $("#jobPageTotal").textContent = "—";
@@ -3207,7 +3546,7 @@ function renderJobsTableOnly() {
 
 function updatePrioritySimulator() {
   const prioData = state.data?.priority;
-  const isLive = Boolean(state.data?.cluster?.connected && prioData?.config?.weights);
+  const isLive = Boolean(hasRenderableData() && prioData?.config?.weights);
   const fsSlider = $("#simFsSlider");
   const ageSlider = $("#simAgeSlider");
   const fsPts = Number(fsSlider?.value ?? state.simFairsharePts ?? 1028);
@@ -3346,7 +3685,7 @@ function renderQosPanel(qosRows, weights) {
 
 function renderPriorityPage() {
   const { cluster, storage, jobs = [], priority } = state.data;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh" && priority?.config);
+  const isLive = Boolean(hasRenderableData() && priority?.config);
   const disconnText = t("未连接", "Disconnected");
   renderQosPanel(isLive ? priority.qos : [], priority?.config?.weights);
   if (!isLive) {
@@ -3679,20 +4018,28 @@ function renderSettingsDiag() {
   const badge = $("#settingsModeBadge");
   const diag = $("#settingsDiag");
   if (!badge || !diag) return;
-  const isLive = Boolean(cluster.connected && cluster.data_source === "ssh");
-  badge.textContent = isLive ? t("已连接", "Connected") : t("未连接", "Disconnected");
-  badge.classList.toggle("pending", !isLive);
+  const isLive = isLiveConnection();
+  const isSnap = isOfflineSnapshot();
+  badge.textContent = isLive ? t("已连接", "Connected") : isSnap ? t("离线快照", "Offline Snapshot") : t("未连接", "Disconnected");
+  badge.classList.toggle("pending", !isLive && !isSnap);
+  badge.classList.toggle("snapshot", isSnap);
   const intervalLabel = formatIntervalLabel(state.refreshMs);
   if (isLive) {
     diag.textContent = isEn()
       ? `Status: Live SSH collection active · ${intervalLabel}`
       : `当前状态：SSH 实时采集正常 · ${intervalLabel}`;
+  } else if (isSnap) {
+    const errReason = localizeBackendText(cluster.data_error) || t("未能获取到服务器端数据", "Failed to retrieve server data");
+    diag.textContent = isEn()
+      ? `Status: Offline snapshot (${formatAgeShort(cluster.snapshot_age_seconds)}) · Reason: ${errReason}`
+      : `当前状态：离线快照模式（${formatAgeShort(cluster.snapshot_age_seconds)}）· 原因：${errReason}`;
   } else {
     const errReason = localizeBackendText(cluster.data_error) || t("未能获取到服务器端数据", "Failed to retrieve server data");
     diag.textContent = isEn()
       ? `Status: Disconnected · Reason: ${errReason}`
       : `当前状态：未连接 · 原因：${errReason}`;
   }
+  renderSettingsRuntimeMeta();
 }
 
 const VIEW_RENDERERS = {
@@ -3766,15 +4113,28 @@ async function fetchMetrics(showToast = false, force = false) {
       state.desktopShellActive = true;
     }
     const headerEventSeq = Number(response.headers.get("X-Latest-Event-Seq") || 0);
-    state.data = await response.json();
+    const livePayload = await response.json();
+    if (livePayload?.cluster?.connected) {
+      state.data = livePayload;
+    } else {
+      const liveErr = livePayload?.cluster?.data_error || "";
+      const snapData = await fetchOfflineSnapshot(liveErr);
+      state.data = snapData || livePayload;
+    }
     state.dataGen += 1;
     state.lastFetchAt = Date.now();
     render();
     handleMetricsEventSeq(headerEventSeq);
+    if (state.activeView === "gpu" || state.activeView === "storage" || state.activeView === "settings") {
+      const needFreshInsights = Boolean(
+        livePayload?.cluster?.connected && (isManual || !(state.insights?.db?.cluster_samples > 0))
+      );
+      fetchInsights(needFreshInsights);
+    }
     const isProjectScanning = Object.values(state.data.storage?.project?.user_scans || {}).some(
       (item) => Boolean(item && item.scanning)
     );
-    if (state.data.storage?.scanning || isProjectScanning) {
+    if (state.data.cluster?.connected && (state.data.storage?.scanning || isProjectScanning)) {
       clearTimeout(fetchMetrics.scanTimer);
       fetchMetrics.scanTimer = setTimeout(() => fetchMetrics(false, false), 3000);
     }
@@ -3783,15 +4143,21 @@ async function fetchMetrics(showToast = false, force = false) {
       fetchMetrics.swrTimer = setTimeout(() => fetchMetrics(false, false), 1500);
     }
     if (showToast) {
-      const isLive = Boolean(state.data.cluster?.connected);
+      const isLive = isLiveConnection();
+      const isSnap = isOfflineSnapshot();
       showToastMessage(
-        isLive ? t("数据已刷新", "Metrics refreshed") : t("未连接到集群服务器", "Disconnected from cluster server"),
+        isLive
+          ? t("数据已刷新", "Metrics refreshed")
+          : isSnap
+            ? t("当前离线，已保留上次同步快照", "Cluster unreachable; showing saved offline snapshot")
+            : t("未连接到集群服务器", "Disconnected from cluster server"),
         !isLive
       );
     }
   } catch (error) {
     console.error(error);
-    state.data = {
+    const snapData = await fetchOfflineSnapshot(`无法连接本地采集服务 (${error.message})`);
+    state.data = snapData || {
       ...DISCONNECTED_DATA,
       cluster: { ...DISCONNECTED_DATA.cluster, data_error: `无法连接本地采集服务 (${error.message})` },
     };
@@ -4061,6 +4427,7 @@ async function saveSettings(event) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const result = await response.json();
     await fetchMetrics(false, true);
+    fetchInsights(true);
     if (result.saved === false) {
       // Applied to the running collector, but lost on the next restart.
       showToastMessage(
@@ -4340,6 +4707,9 @@ function setView(view, options = {}) {
   $(".main-content")?.scrollTo({ top: 0, behavior: "instant" });
   renderView(targetView);
   if (targetView === "settings") fetchSettings();
+  if (targetView === "gpu" || targetView === "storage" || targetView === "settings") {
+    fetchInsights(false);
+  }
 }
 
 function bindEvents() {
@@ -4671,6 +5041,20 @@ function bindEvents() {
   });
 
   $("#refreshButton").addEventListener("click", () => fetchMetrics(true, true));
+  $("#offlineRetryBtn")?.addEventListener("click", () => fetchMetrics(true, true));
+  $("#offlineSettingsBtn")?.addEventListener("click", () => setView("settings"));
+  $$("#heatmapMetricSwitch button").forEach((button) =>
+    button.addEventListener("click", () => {
+      $$("#heatmapMetricSwitch button").forEach((item) => item.classList.remove("selected"));
+      button.classList.add("selected");
+      state.heatmapMetric = button.dataset.hmMetric || "idle";
+      renderGpuHeatmap();
+    })
+  );
+  $("#heatmapDaysSelect")?.addEventListener("change", (event) => {
+    state.heatmapDays = Number(event.target.value) || 30;
+    fetchInsights(true);
+  });
   $("#themeButton").addEventListener("click", () => {
     setTheme(state.theme === "light" ? "dark" : "light", true);
   });
@@ -4711,6 +5095,7 @@ setView(VIEW_META[initialHash] ? initialHash : "overview", { updateHash: false }
 bindEvents();
 fetchSettings();
 fetchMetrics();
+fetchInsights(false);
 checkGitHubUpdate(false);
 state.timer = setInterval(() => {
   if (!document.hidden) fetchMetrics(false);

@@ -8,7 +8,7 @@
     <link rel="icon" type="image/png" href="logo.png" />
     <link rel="shortcut icon" type="image/png" href="logo.png" />
     <link rel="apple-touch-icon" href="logo.png" />
-    <link rel="stylesheet" href="styles.css?v=17" />
+    <link rel="stylesheet" href="styles.css?v=18" />
   </head>
   <body>
     <div class="app-shell">
@@ -64,6 +64,16 @@
         </section>
 
         <div id="toast" class="toast" role="status"></div>
+        <div id="offlineSnapshotBanner" class="offline-banner" role="status" hidden>
+          <div class="offline-banner-copy">
+            <strong data-i18n="offline.title">当前离线 · 正在展示离线快照</strong>
+            <span id="offlineBannerDetail">—</span>
+          </div>
+          <div class="offline-banner-actions">
+            <button type="button" class="btn-chip" id="offlineRetryBtn" data-i18n="offline.retryBtn">↻ 重试连接</button>
+            <button type="button" class="btn-chip" id="offlineSettingsBtn" data-i18n="offline.settingsBtn">采集设置</button>
+          </div>
+        </div>
 
         <!-- ==================== VIEW 1: OVERVIEW (首页总览) ==================== -->
         <div class="view-page active" id="viewOverview" data-page="overview">
@@ -306,6 +316,33 @@
               <button class="text-button" data-view="overview" data-i18n-html="common.backToOverview"><span>←</span> 返回总览首页</button>
             </div>
           </article>
+
+          <article class="panel gpu-heatmap-panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">HISTORICAL LOAD / 7×24H TIDAL PATTERN</p>
+                <h2 data-i18n="hm.title">Madar 7×24h 忙闲潮汐热力图</h2>
+              </div>
+              <div class="panel-tools">
+                <div class="segmented" id="heatmapMetricSwitch">
+                  <button type="button" class="selected" data-hm-metric="idle" data-i18n="hm.metricIdle">空闲卡数</button>
+                  <button type="button" data-hm-metric="util" data-i18n="hm.metricUtil">利用率 %</button>
+                  <button type="button" data-hm-metric="queued" data-i18n="hm.metricQueued">排队任务</button>
+                </div>
+                <select id="heatmapDaysSelect" class="compact-select" aria-label="Heatmap window">
+                  <option value="7" data-i18n="hm.days7">近 7 天</option>
+                  <option value="30" selected data-i18n="hm.days30">近 30 天</option>
+                  <option value="90" data-i18n="hm.days90">近 90 天</option>
+                </select>
+              </div>
+            </div>
+            <div class="heatmap-summary-row" id="heatmapSummaryRow"></div>
+            <div class="heatmap-wrap" id="gpuHeatmapGrid"></div>
+            <div class="panel-foot">
+              <span class="small-muted" data-i18n="hm.footDefault">按本地时区聚合（每 5 分钟采样一次，本地 SQLite 自动保留 90 天）</span>
+              <div class="hm-legend" id="heatmapLegend"></div>
+            </div>
+          </article>
         </div>
 
         <!-- ==================== VIEW 3: STORAGE (用户目录空间独立页) ==================== -->
@@ -375,6 +412,19 @@
                 <span class="small-muted" data-i18n="st.scanScopeNote">统计范围：一级子目录与隐藏目录 (如 .conda / .cache)</span>
                 <span class="small-muted" id="stQuotaBaseNote" data-i18n-html="st.quotaBaseNote">配额基准 <b>50 GB</b></span>
               </div>
+            </article>
+          </section>
+
+          <section class="storage-trend-section">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">LOCAL SQLITE / QUOTA GROWTH FORECAST</p>
+                  <h2 data-i18n="st.trendTitle">空间增长率与预计满额时间</h2>
+                </div>
+                <span class="small-muted" data-i18n="st.trendNote">基于近 14 天本地采样线性拟合</span>
+              </div>
+              <div class="quota-trend-grid" id="quotaTrendGrid"></div>
             </article>
           </section>
 
@@ -1018,6 +1068,7 @@
                 </div>
 
                 <div class="settings-status" id="settingsDiag">正在读取采集配置…</div>
+                <div class="settings-status settings-runtime-meta" id="settingsRuntimeMeta" hidden></div>
                 <div class="settings-status settings-test" id="settingsTestResult" role="status" hidden></div>
                 <div class="settings-actions">
                   <button type="button" class="btn-secondary" id="testConnectionButton" data-i18n="set.testBtn">测试连接</button>
@@ -1078,6 +1129,6 @@
         </div>
       </aside>
     </div>
-    <script src="app.js?v=18"></script>
+    <script src="app.js?v=19"></script>
   </body>
 </html>
