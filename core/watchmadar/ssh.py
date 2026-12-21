@@ -101,8 +101,12 @@ def ssh_command(command: str, host: str | None = None, user: str | None = None, 
     ]
     args.extend(_multiplex_options())
     config = Path(settings.CURRENT.ssh_config).expanduser()
-    if settings.CURRENT.ssh_config and config.exists():
-        args.extend(["-F", str(config)])
+    if settings.CURRENT.ssh_config:
+        try:
+            if config.exists():
+                args.extend(["-F", str(config)])
+        except OSError:
+            pass
     if port:
         args.extend(["-p", port])
     args.extend([target, command])

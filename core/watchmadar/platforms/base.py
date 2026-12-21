@@ -117,5 +117,9 @@ class Platform:
     def open_folder(self, folder: Path) -> None:
         """Show ``folder`` in the file manager; a no-op where that is unknown."""
 
+    def send_notification(self, title: str, body: str) -> bool:
+        """Dispatch a native OS desktop notification; returns False where unsupported."""
+        return False
+
     def instance_guard(self, data_dir: Path) -> InstanceGuard:
         return PosixInstanceGuard(data_dir / "instance.json")

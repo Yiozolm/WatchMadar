@@ -11,7 +11,17 @@ from __future__ import annotations
 
 import shlex
 
+from .slurm import is_valid_job_id
 from .storage import normalize_project_scan_path
+
+SACCT_FORMAT = (
+    "JobID,JobName,Account,Partition,QOS,State,ExitCode,Elapsed,ElapsedRaw,"
+    "Timelimit,ReqMem,AllocCPUS,AllocNodes,AllocTRES,MaxRSS,TotalCPU,Start,End,NodeList,WorkDir"
+)
+SACCT_FORMAT_FALLBACK = (
+    "JobID,JobName,Account,Partition,QOS,State,ExitCode,Elapsed,ElapsedRaw,"
+    "Timelimit,ReqMem,AllocCPUS,AllocNodes,AllocTRES,MaxRSS,TotalCPU,Start,End,NodeList"
+)
 
 
 # The login name drives every "is this mine" decision, so try several sources
@@ -168,6 +178,169 @@ def split_sections(raw: str) -> dict[str, list[str]]:
         marker = marker_map.get(line.strip())
         if marker:
             current = marker
+            continue
+        if current:
+            sections[current].append(line)
+    return sections
+
+
+def build_sacct_history_command(days: int = 7) -> str:
+    """Read-only ``sacct`` query for the current user's jobs over the last ``days`` days."""
+    clamped_days = max(1, min(int(days), 30))
+    return (
+        USER_PROBE_COMMAND
+        + r'''printf '__MADAR_SACCT__\n'; '''
+        + f'sacct -u "$madar_u" -S "now-{clamped_days}days" -n -P --format={SACCT_FORMAT} 2>/dev/null '
+        + f'|| sacct -u "$madar_u" -S "now-{clamped_days}days" -n -P --format={SACCT_FORMAT_FALLBACK} 2>/dev/null; '
+        + "true"
+    )
+
+
+def build_sacct_jobs_command(job_ids: list[str]) -> str:
+    """Read-only ``sacct`` query resolving exit status and peak RSS for specific finished own jobs."""
+    cleaned: list[str] = []
+    for raw_id in job_ids:
+        norm = (raw_id or "").strip()
+        if not is_valid_job_id(norm):
+            raise ValueError(f"invalid job id: {raw_id!r}")
+        if norm not in cleaned:
+            cleaned.append(norm)
+    if not cleaned:
+        raise ValueError("job_ids must not be empty")
+    joined = ",".join(cleaned[:12])
+    return (
+        USER_PROBE_COMMAND
+        + r'''printf '__MADAR_SACCT__\n'; '''
+        + f'sacct -j {shlex.quote(joined)} -u "$madar_u" -n -P --format={SACCT_FORMAT} 2>/dev/null '
+        + f'|| sacct -j {shlex.quote(joined)} -u "$madar_u" -n -P --format={SACCT_FORMAT_FALLBACK} 2>/dev/null; '
+        + "true"
+    )
+
+
+def build_job_inspect_command(job_id: str, max_bytes: int = 65536) -> str:
+    """Read-only single-SSH-round-trip metadata & log tail probe for one of the user's own jobs."""
+    norm_id = (job_id or "").strip()
+    if not is_valid_job_id(norm_id):
+        raise ValueError(f"invalid job id: {job_id!r}")
+    cap = max(4096, min(int(max_bytes), 262144))
+    quoted_id = shlex.quote(norm_id)
+    return (
+        f"madar_jid={quoted_id}; "
+        + USER_PROBE_COMMAND
+        + r'''madar_u_short=${madar_u%%@*}; '''
+        r'''madar_d=$(mktemp -d /tmp/madar.XXXXXX 2>/dev/null || mktemp -d); '''
+        r'''trap 'rm -rf "$madar_d"' EXIT INT TERM; '''
+        r'''scontrol show job -o "$madar_jid" 2>/dev/null >"$madar_d/scontrol" & '''
+        + f'(sacct -j "$madar_jid" -u "$madar_u" -n -P --format={SACCT_FORMAT} 2>/dev/null '
+        + f'|| sacct -j "$madar_jid" -u "$madar_u" -n -P --format={SACCT_FORMAT_FALLBACK} 2>/dev/null) >"$madar_d/sacct" & '
+        + r'''sacct -j "$madar_jid" -u "$madar_u" -n -P --format=JobID,StdOut,StdErr,SubmitLine 2>/dev/null >"$madar_d/sacct_ext" & '''
+        r'''wait; '''
+        r'''madar_sc=$(head -n 1 "$madar_d/scontrol" 2>/dev/null); '''
+        r'''madar_forbid=no; '''
+        r'''if [ -n "$madar_sc" ]; then '''
+        r'''case " $madar_sc " in '''
+        r'''*" UserId=$madar_u("*|*" UserId=$madar_u "*|*" UserId=$madar_u_short("*|*" UserId=$madar_u_short "*) ;; '''
+        r'''*) madar_forbid=yes ;; '''
+        r'''esac; fi; '''
+        r'''printf '__MADAR_JMETA__\nUSER|%s\nFORBIDDEN|%s\n' "$madar_u" "$madar_forbid"; '''
+        r'''if [ "$madar_forbid" = "yes" ]; then exit 0; fi; '''
+        r'''printf '__MADAR_SCONTROL__\n'; cat "$madar_d/scontrol" 2>/dev/null; '''
+        r'''printf '\n__MADAR_SACCT__\n'; cat "$madar_d/sacct" 2>/dev/null; '''
+        r'''printf '\n__MADAR_SACCT_EXT__\n'; cat "$madar_d/sacct_ext" 2>/dev/null; '''
+        r'''awk -v jid="$madar_jid" -v usr="$madar_u_short" '
+function rep(s, tok, val,    p) {
+  while ((p = index(s, tok)) > 0) s = substr(s, 1, p - 1) val substr(s, p + length(tok))
+  return s
+}
+FILENAME == ARGV[1] {
+  for (i = 1; i <= NF; i++) {
+    if (index($i, "StdOut=") == 1) out = substr($i, 8)
+    else if (index($i, "StdErr=") == 1) err = substr($i, 8)
+    else if (index($i, "WorkDir=") == 1) wd = substr($i, 9)
+    else if (index($i, "JobName=") == 1) jn = substr($i, 9)
+  }
+  next
+}
+FILENAME == ARGV[2] {
+  n = split($0, f, "|")
+  if (f[1] == jid) {
+    if (jn == "" && n >= 2) jn = f[2]
+    if (wd == "" && n >= 20) wd = f[20]
+  }
+  next
+}
+FILENAME == ARGV[3] {
+  n = split($0, f, "|")
+  if (f[1] == jid) {
+    if (out == "" && n >= 2) out = f[2]
+    if (err == "" && n >= 3) err = f[3]
+  }
+  next
+}
+END {
+  us = index(jid, "_")
+  ajid = (us > 0) ? substr(jid, 1, us - 1) : jid
+  atid = (us > 0) ? substr(jid, us + 1) : "0"
+  if (out == "" && wd != "") out = wd "/slurm-" jid ".out"
+  out = rep(out, "%j", jid); out = rep(out, "%J", jid); out = rep(out, "%A", ajid); out = rep(out, "%a", atid); out = rep(out, "%u", usr); out = rep(out, "%x", jn)
+  err = rep(err, "%j", jid); err = rep(err, "%J", jid); err = rep(err, "%A", ajid); err = rep(err, "%a", atid); err = rep(err, "%u", usr); err = rep(err, "%x", jn)
+  if (out != "" && substr(out, 1, 1) != "/" && wd != "") out = wd "/" out
+  if (err != "" && substr(err, 1, 1) != "/" && wd != "") err = wd "/" err
+  print out
+  print err
+}' "$madar_d/scontrol" "$madar_d/sacct" "$madar_d/sacct_ext" >"$madar_d/paths" 2>/dev/null; '''
+        r'''madar_out=$(sed -n '1p' "$madar_d/paths" 2>/dev/null); '''
+        r'''madar_err=$(sed -n '2p' "$madar_d/paths" 2>/dev/null); '''
+        r'''printf '\n__MADAR_STDOUT_META__\nPATH|%s\n' "$madar_out"; '''
+        r'''if [ -n "$madar_out" ] && [ -f "$madar_out" ] && [ -r "$madar_out" ]; then '''
+        r'''madar_osz=$(wc -c <"$madar_out" 2>/dev/null | tr -d ' '); '''
+        r'''madar_omt=$(date -r "$madar_out" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || true); '''
+        r'''printf 'EXISTS|yes\nSIZE|%s\nMTIME|%s\n__MADAR_STDOUT__\n' "$madar_osz" "$madar_omt"; '''
+        + f'tail -c {cap} "$madar_out" 2>/dev/null; '
+        + r'''printf '\n__MADAR_END_STDOUT__\n'; '''
+        r'''else printf 'EXISTS|no\n'; fi; '''
+        r'''printf '__MADAR_STDERR_META__\nPATH|%s\n' "$madar_err"; '''
+        r'''if [ -z "$madar_err" ] || [ "$madar_err" = "$madar_out" ]; then '''
+        r'''printf 'MERGED|yes\n'; '''
+        r'''elif [ -f "$madar_err" ] && [ -r "$madar_err" ]; then '''
+        r'''madar_esz=$(wc -c <"$madar_err" 2>/dev/null | tr -d ' '); '''
+        r'''madar_emt=$(date -r "$madar_err" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || true); '''
+        r'''printf 'MERGED|no\nEXISTS|yes\nSIZE|%s\nMTIME|%s\n__MADAR_STDERR__\n' "$madar_esz" "$madar_emt"; '''
+        + f'tail -c {cap} "$madar_err" 2>/dev/null; '
+        + r'''printf '\n__MADAR_END_STDERR__\n'; '''
+        r'''else printf 'MERGED|no\nEXISTS|no\n'; fi; true'''
+    )
+
+
+def split_inspect_sections(raw: str) -> dict[str, list[str]]:
+    """Split ``build_job_inspect_command`` output into named marker sections."""
+    sections: dict[str, list[str]] = {
+        "jmeta": [],
+        "scontrol": [],
+        "sacct": [],
+        "sacct_ext": [],
+        "stdout_meta": [],
+        "stdout": [],
+        "stderr_meta": [],
+        "stderr": [],
+    }
+    marker_map = {
+        "__MADAR_JMETA__": "jmeta",
+        "__MADAR_SCONTROL__": "scontrol",
+        "__MADAR_SACCT__": "sacct",
+        "__MADAR_SACCT_EXT__": "sacct_ext",
+        "__MADAR_STDOUT_META__": "stdout_meta",
+        "__MADAR_STDOUT__": "stdout",
+        "__MADAR_END_STDOUT__": None,
+        "__MADAR_STDERR_META__": "stderr_meta",
+        "__MADAR_STDERR__": "stderr",
+        "__MADAR_END_STDERR__": None,
+    }
+    current: str | None = None
+    for line in raw.replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        if stripped in marker_map:
+            current = marker_map[stripped]
             continue
         if current:
             sections[current].append(line)

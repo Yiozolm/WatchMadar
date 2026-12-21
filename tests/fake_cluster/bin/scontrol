@@ -5,5 +5,9 @@ case "$*" in
   "show node -o"*|"show nodes -o"*) cat "$D/nodes.txt" ;;
   "show partition -o"*|"show partitions -o"*) cat "$D/partitions.txt" ;;
   "show config"*) cat "$D/config.txt" ;;
+  "show job -o "*)
+    jid="${*#show job -o }"
+    awk -v id="JobId=$jid " 'index($0, id) == 1 { print; found=1 } END { exit(found ? 0 : 1) }' "$D/jobs_scontrol.txt" | sed "s|__FAKE_HOME__|$HOME|g"
+    ;;
   *) echo "scontrol (fake): unsupported arguments: $*" >&2; exit 1 ;;
 esac

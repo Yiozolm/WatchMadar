@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake sacct: prints canned accounting rows from $FAKE_CLUSTER_DATA/sacct.txt.
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+target_jid=""
+fmt=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-j" ]; then
+    target_jid="$arg"
+  fi
+  case "$arg" in
+    --format=*) fmt="${arg#--format=}" ;;
+  esac
+  prev="$arg"
+done
+
+if [[ "$fmt" == *"SubmitLine"* ]]; then
+  exit 0
+fi
+
+if [ -n "$target_jid" ]; then
+  awk -F'|' -v id="$target_jid" '$1 == id || index($1, id ".") == 1 { print }' "$D/sacct.txt" | sed "s|__FAKE_HOME__|$HOME|g"
+else
+  sed "s|__FAKE_HOME__|$HOME|g" "$D/sacct.txt"
+fi

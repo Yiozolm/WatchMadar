@@ -507,6 +507,237 @@ class RemoteCommandTest(unittest.TestCase):
         self.assertEqual(sections["quota"], ["User Home disk usage: [] 10% (5.0G out of 50.0G)"])
         self.assertEqual(sections["queue"], [])
 
+    def test_history_and_inspect_commands_validate_inputs(self):
+        hist_cmd = remote.build_sacct_history_command(days=7)
+        self.assertIn('sacct -u "$madar_u" -S "now-7days" -n -P', hist_cmd)
+        self.assertIn("__MADAR_SACCT__", hist_cmd)
+        self.assertTrue(hist_cmd.endswith("true"))
+        self.assertIn('now-30days', remote.build_sacct_history_command(days=999))
+
+        insp_cmd = remote.build_job_inspect_command("4815800_1", max_bytes=32768)
+        self.assertIn("madar_jid=4815800_1;", insp_cmd)
+        self.assertIn("__MADAR_JMETA__", insp_cmd)
+        self.assertIn("__MADAR_STDOUT__", insp_cmd)
+        self.assertIn("tail -c 32768", insp_cmd)
+        self.assertTrue(insp_cmd.endswith("; true"))
+
+        for bad_id in ("", "4815800_[2-6]", "123;id", "../123", "abc", "-5"):
+            with self.assertRaises(ValueError):
+                remote.build_job_inspect_command(bad_id)
+
+
+class JobHistoryAndInspectTest(unittest.TestCase):
+    def test_job_id_and_memory_cpu_helpers(self):
+        self.assertTrue(slurm.is_valid_job_id("4815160"))
+        self.assertTrue(slurm.is_valid_job_id("4815800_12"))
+        self.assertFalse(slurm.is_valid_job_id("4815800_[2-6]"))
+        self.assertFalse(slurm.is_valid_job_id("4815160.batch"))
+        self.assertFalse(slurm.is_valid_job_id("123;rm"))
+
+        self.assertEqual(slurm.parse_slurm_mem_bytes("0"), 0)
+        self.assertEqual(slurm.parse_slurm_mem_bytes("1024K"), 1024 * 1024)
+        self.assertEqual(slurm.parse_slurm_mem_bytes("256G"), 256 * (1024 ** 3))
+        self.assertIsNone(slurm.parse_slurm_mem_bytes(""))
+        self.assertIsNone(slurm.parse_slurm_mem_bytes("N/A"))
+
+        self.assertEqual(slurm.parse_req_mem_bytes("4096Mc", alloc_cpus=8, alloc_nodes=1), 32 * (1024 ** 3))
+        self.assertEqual(slurm.parse_req_mem_bytes("128Gn", alloc_cpus=16, alloc_nodes=2), 256 * (1024 ** 3))
+        self.assertEqual(slurm.parse_total_cpu_seconds("04:12.500"), 252.5)
+        self.assertEqual(slurm.parse_total_cpu_seconds("1-02:03:04"), 86400 + 2 * 3600 + 3 * 60 + 4)
+
+    def test_sacct_history_aggregates_steps_and_diagnoses(self):
+        raw = "USER|100012345\n__MADAR_SACCT__\n" + fixture("sacct.txt")
+        parsed = slurm.parse_sacct_history(raw, include_active=False)
+        self.assertEqual(parsed["user"], "100012345")
+        # Running job 4815160 is excluded from finished history by default
+        ids = [j["id"] for j in parsed["jobs"]]
+        self.assertEqual(ids, ["4814820", "4814510", "4814105", "4813990"])
+
+        by_id = {j["id"]: j for j in parsed["jobs"]}
+        self.assertEqual(by_id["4814820"]["diagnosis"], "oom")
+        self.assertAlmostEqual(by_id["4814820"]["max_rss_gb"], 127.75, places=2)
+        self.assertEqual(by_id["4814510"]["diagnosis"], "over_mem")
+        self.assertLess(by_id["4814510"]["mem_efficiency_pct"], 10.0)
+        self.assertEqual(by_id["4814105"]["diagnosis"], "timeout")
+        self.assertEqual(by_id["4813990"]["diagnosis"], "healthy")
+        self.assertGreater(by_id["4813990"]["mem_efficiency_pct"], 65.0)
+
+        summary = parsed["summary"]
+        self.assertEqual(summary["total_jobs"], 4)
+        self.assertEqual(summary["completed_jobs"], 2)
+        self.assertEqual(summary["failed_jobs"], 2)
+        self.assertEqual(summary["oom_jobs"], 1)
+        self.assertEqual(summary["timeout_jobs"], 1)
+        self.assertEqual(summary["inefficient_jobs"], 1)
+
+        with_active = slurm.parse_sacct_history(raw, include_active=True)
+        self.assertEqual(len(with_active["jobs"]), 5)
+
+    def test_multinode_max_rss_compares_against_per_node_ram(self):
+        rows = (
+            "5000100|ddp-2node|kuex0095|gpu|normal|COMPLETED|0:0|02:00:00|7200|12:00:00|512G|32|2|"
+            "cpu=32,gres/gpu:h200=8,gres/gpu=8,mem=512G,node=2||2-00:00:00|2026-12-20T01:00:00|2026-12-20T03:00:00|gpu-[01-02]|/home/u\n"
+            "5000100.0|python|kuex0095|||COMPLETED|0:0|02:00:00|7200||512G|32|2|cpu=32,mem=512G,node=2|201326592K|2-00:00:00|2026-12-20T01:00:00|2026-12-20T03:00:00|gpu-[01-02]|\n"
+        )
+        parsed = slurm.parse_sacct_history(rows)
+        job = parsed["jobs"][0]
+        self.assertEqual(job["alloc_mem_gb"], 512.0)
+        self.assertEqual(job["node_alloc_mem_gb"], 256.0)
+        self.assertEqual(job["max_rss_gb"], 192.0)
+        self.assertEqual(job["mem_efficiency_pct"], 75.0)
+        self.assertEqual(job["diagnosis"], "healthy")
+
+    def test_terminal_log_folds_carriage_returns_and_strips_ansi(self):
+        raw_log = (
+            "\x1b[32m[INFO]\x1b[0m Starting training\r\n"
+            "Epoch 1:  10%|#         | 10/100\rEpoch 1:  50%|#####     | 50/100\rEpoch 1: 100%|##########| 100/100\r\n"
+            "loss=0.412"
+        )
+        norm = slurm.normalize_terminal_log(raw_log, max_lines=50)
+        self.assertEqual(
+            norm["text"].splitlines(),
+            ["[INFO] Starting training", "Epoch 1: 100%|##########| 100/100", "loss=0.412"],
+        )
+        self.assertFalse(norm["truncated_lines"])
+
+        many = "\n".join(f"line-{i}" for i in range(40))
+        capped = slurm.normalize_terminal_log(many, max_lines=10)
+        self.assertTrue(capped["truncated_lines"])
+        self.assertEqual(capped["lines"], 10)
+        self.assertEqual(capped["text"].splitlines()[0], "line-30")
+
+    def test_expand_slurm_path_and_parse_inspect(self):
+        expanded = slurm.expand_slurm_path_pattern(
+            "/home/%u/logs/%x-%A_%a-%j-%N.out",
+            job_id="4815800_3",
+            user="alice",
+            job_name="sweep",
+            node="gpu-[02-03]",
+        )
+        self.assertEqual(expanded, "/home/alice/logs/sweep-4815800_3-4815800_3-gpu-02.out")
+
+        forbidden = remote.split_inspect_sections("__MADAR_JMETA__\nUSER|100012345\nFORBIDDEN|yes\n")
+        res_forbid = slurm.parse_job_inspect(forbidden, "4815201")
+        self.assertFalse(res_forbid["ok"])
+        self.assertEqual(res_forbid["error_kind"], "forbidden")
+
+        raw_ok = (
+            "__MADAR_JMETA__\nUSER|100012345\nFORBIDDEN|no\n"
+            "__MADAR_SCONTROL__\n"
+            + fixture("jobs_scontrol.txt").splitlines()[0].replace("__FAKE_HOME__", "/home/100012345")
+            + "\n__MADAR_SACCT__\n"
+            + fixture("sacct.txt").splitlines()[0].replace("__FAKE_HOME__", "/home/100012345")
+            + "\n__MADAR_STDOUT_META__\nPATH|/home/100012345/outputs/slurm-4815160.out\nEXISTS|yes\nSIZE|240\n"
+            "__MADAR_STDOUT__\nstep 1\rstep 2\ndone\n__MADAR_END_STDOUT__\n"
+            "__MADAR_STDERR_META__\nPATH|/home/100012345/outputs/slurm-4815160.out\nMERGED|yes\n"
+        )
+        parsed_ok = slurm.parse_job_inspect(remote.split_inspect_sections(raw_ok), "4815160")
+        self.assertTrue(parsed_ok["ok"])
+        self.assertEqual(parsed_ok["job"]["name"], "llama-ft-lora")
+        self.assertEqual(parsed_ok["job"]["gpus"], 2)
+        self.assertEqual(parsed_ok["job"]["cpus"], 16)
+        self.assertTrue(parsed_ok["stdout"]["exists"])
+        self.assertEqual(parsed_ok["stdout"]["text"], "step 2\ndone")
+        self.assertTrue(parsed_ok["stderr"]["merged"])
+
+    def test_collector_history_cache_and_inspect_validation(self):
+        collector._HISTORY_CACHE.clear()
+        fake_raw = "USER|100012345\n__MADAR_SACCT__\n" + fixture("sacct.txt")
+        with mock.patch.object(collector, "run_remote", return_value=fake_raw) as run_mock:
+            first = collector.load_job_history(days=7, force=False)
+            second = collector.load_job_history(days=7, force=False)
+            self.assertTrue(first["ok"])
+            self.assertEqual(len(first["jobs"]), 4)
+            self.assertEqual(first, second)
+            run_mock.assert_called_once()
+
+        bad_insp = collector.inspect_user_job("4815800_[2-6]")
+        self.assertFalse(bad_insp["ok"])
+        self.assertEqual(bad_insp["error_kind"], "invalid")
+
+    def test_sacct_jobs_command_and_notification_event_transitions(self):
+        cmd = remote.build_sacct_jobs_command(["4814820", "4813990", "4814820"])
+        self.assertIn("sacct -j 4814820,4813990 -u", cmd)
+        with self.assertRaises(ValueError):
+            remote.build_sacct_jobs_command([])
+        with self.assertRaises(ValueError):
+            remote.build_sacct_jobs_command(["4815800_[2-6]"])
+
+        saved_watch = dict(collector._WATCH_STATE)
+        saved_watch["my_jobs"] = dict(collector._WATCH_STATE["my_jobs"])
+        saved_watch["alerted_quotas"] = set(collector._WATCH_STATE["alerted_quotas"])
+        saved_events = list(collector._RECENT_EVENTS)
+        saved_seq = collector._EVENT_SEQ
+        saved_notify = (
+            settings.CURRENT.notify_jobs,
+            settings.CURRENT.notify_gpu_idle_min,
+            settings.CURRENT.notify_quota,
+        )
+        try:
+            collector._RECENT_EVENTS.clear()
+            collector._WATCH_STATE.update({
+                "initialized": False,
+                "user": "",
+                "my_jobs": {},
+                "prev_usable_idle": None,
+                "last_gpu_alert_at": 0.0,
+                "alerted_quotas": set(),
+            })
+            settings.CURRENT.notify_jobs = True
+            settings.CURRENT.notify_gpu_idle_min = 2
+            settings.CURRENT.notify_quota = True
+
+            # First connected snapshot seeds baseline without emitting alerts
+            snap1 = {
+                "cluster": {"connected": True, "gpu_idle": 1, "gpu_stranded": 0},
+                "nodes": [{"name": "gpu-01", "mode": "normal", "total": 8, "allocated": 7, "stranded_gpus": 0}],
+                "storage": {"user": "100012345", "home_used_gb": 30.0, "home_quota_gb": 50.0},
+                "jobs": [
+                    {"id": "4815900", "name": "llama-ft", "owner": "100012345", "is_mine": True, "status": "PENDING", "node": "", "gpus": 4},
+                    {"id": "4814820", "name": "qwen-72b-sft", "owner": "100012345", "is_mine": True, "status": "RUNNING", "node": "gpu-04", "gpus": 4},
+                ],
+            }
+            self.assertEqual(collector._evaluate_notification_events(snap1), [])
+
+            # Second snapshot: 4815900 starts RUNNING, 4814820 disappears (OOM in sacct),
+            # usable idle GPUs rise from 1 -> 3 (>=2), $HOME crosses 90% and /dpc/kuex0095 hits over_soft.
+            snap2 = {
+                "cluster": {"connected": True, "gpu_idle": 4, "gpu_stranded": 1},
+                "nodes": [{"name": "gpu-01", "mode": "normal", "total": 8, "allocated": 4, "stranded_gpus": 1}],
+                "storage": {
+                    "user": "100012345",
+                    "home_used_gb": 46.5,
+                    "home_quota_gb": 50.0,
+                    "project": {"quotas": [{"name": "kuex0095", "used_tb": 1.72, "quota_tb": 2.0, "over_soft": True}]},
+                },
+                "jobs": [
+                    {"id": "4815900", "name": "llama-ft", "owner": "100012345", "is_mine": True, "status": "RUNNING", "node": "gpu-02", "gpus": 4},
+                ],
+            }
+            fake_sacct = "USER|100012345\n__MADAR_SACCT__\n" + fixture("sacct.txt")
+            with mock.patch.object(collector, "run_remote", return_value=fake_sacct) as run_mock:
+                emitted = collector._evaluate_notification_events(snap2)
+                run_mock.assert_called_once()
+
+            kinds = [ev["kind"] for ev in emitted]
+            self.assertEqual(kinds, ["job_started", "job_finished", "gpu_available", "quota_alert", "quota_alert"])
+            self.assertIn("gpu-02", emitted[0]["body_zh"])
+            self.assertEqual(emitted[1]["level"], "error")
+            self.assertIn("OOM", emitted[1]["title_zh"])
+            self.assertIn("gpu-01×3", emitted[2]["body_zh"])
+            self.assertIn("93.0%", emitted[3]["body_zh"])
+            self.assertIn("/dpc/kuex0095", emitted[4]["body_zh"])
+        finally:
+            collector._WATCH_STATE.update(saved_watch)
+            collector._RECENT_EVENTS.clear()
+            collector._RECENT_EVENTS.extend(saved_events)
+            collector._EVENT_SEQ = saved_seq
+            (
+                settings.CURRENT.notify_jobs,
+                settings.CURRENT.notify_gpu_idle_min,
+                settings.CURRENT.notify_quota,
+            ) = saved_notify
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,7 +16,18 @@ from pathlib import Path
 from .storage import PROJECT_SCAN_DIR_LIMIT, normalize_project_scan_path
 
 REFRESH_MS_CHOICES = (0, 15000, 30000, 60000, 120000, 300000)
-_SAVED_SETTING_KEYS = ("ssh_host", "ssh_user", "ssh_port", "ssh_timeout", "refresh_ms", "project_scan_dirs")
+NOTIFY_GPU_IDLE_CHOICES = (0, 1, 2, 4, 8)
+_SAVED_SETTING_KEYS = (
+    "ssh_host",
+    "ssh_user",
+    "ssh_port",
+    "ssh_timeout",
+    "refresh_ms",
+    "project_scan_dirs",
+    "notify_jobs",
+    "notify_gpu_idle_min",
+    "notify_quota",
+)
 
 
 @dataclass
@@ -29,6 +40,9 @@ class Settings:
     ssh_bin: str = ""
     refresh_ms: int = 60000  # browser auto-refresh interval; 0 pauses it
     project_scan_dirs: list[str] = field(default_factory=list)
+    notify_jobs: bool = True
+    notify_gpu_idle_min: int = 0
+    notify_quota: bool = True
 
 
 def from_environment() -> Settings:
@@ -81,6 +95,9 @@ def get_settings() -> dict:
         "ssh_config": CURRENT.ssh_config,
         "refresh_ms": CURRENT.refresh_ms,
         "project_scan_dirs": list(CURRENT.project_scan_dirs),
+        "notify_jobs": bool(CURRENT.notify_jobs),
+        "notify_gpu_idle_min": int(CURRENT.notify_gpu_idle_min),
+        "notify_quota": bool(CURRENT.notify_quota),
     }
 
 
@@ -133,6 +150,17 @@ def apply_settings(data: dict) -> None:
                 if len(cleaned) >= PROJECT_SCAN_DIR_LIMIT:
                     break
         CURRENT.project_scan_dirs = cleaned
+    if "notify_jobs" in data and isinstance(data["notify_jobs"], bool):
+        CURRENT.notify_jobs = data["notify_jobs"]
+    if "notify_gpu_idle_min" in data and not isinstance(data["notify_gpu_idle_min"], bool):
+        try:
+            idle_min = int(data["notify_gpu_idle_min"])
+        except (TypeError, ValueError):
+            idle_min = -1
+        if idle_min in NOTIFY_GPU_IDLE_CHOICES:
+            CURRENT.notify_gpu_idle_min = idle_min
+    if "notify_quota" in data and isinstance(data["notify_quota"], bool):
+        CURRENT.notify_quota = data["notify_quota"]
 
 
 def load_saved_settings() -> None:

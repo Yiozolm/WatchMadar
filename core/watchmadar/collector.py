@@ -23,15 +23,18 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from . import remote, settings
+from . import platforms, remote, settings
 from .slurm import (
     build_priority_payload,
     build_qos_payload,
+    is_valid_job_id,
     parse_assoc_limits,
+    parse_job_inspect,
     parse_jobs,
     parse_nodes,
     parse_partitions,
     parse_priority_config,
+    parse_sacct_history,
     parse_sprio,
     parse_sshare,
     to_int,
@@ -137,6 +140,25 @@ _PROJECT_DU_CACHE: dict[str, dict] = {}
 _PROJECT_DU_VER = 0
 _PROJECT_DU_TIMEOUT = 240  # 4 minutes overall cap per project scan
 _DU_REFRESH_SECONDS = 1800  # 30 minutes
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_COND = threading.Condition(_HISTORY_LOCK)
+_HISTORY_IN_FLIGHT: set[int] = set()
+_HISTORY_CACHE: dict[int, dict] = {}
+_HISTORY_TTL = 60.0
+_EVENTS_LOCK = threading.Lock()
+_EVENT_SEQ = 0
+_RECENT_EVENTS: deque[dict] = deque(maxlen=40)
+_GPU_ALERT_COOLDOWN = 180.0
+_DESKTOP_POLL_LOCK = threading.Lock()
+_LAST_DESKTOP_POLL_AT = 0.0
+_WATCH_STATE: dict = {
+    "initialized": False,
+    "user": "",
+    "my_jobs": {},
+    "prev_usable_idle": None,
+    "last_gpu_alert_at": 0.0,
+    "alerted_quotas": set(),
+}
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
 
 
@@ -787,6 +809,18 @@ def update_settings(data: dict) -> dict:
         with _PROJECT_DU_LOCK:
             _PROJECT_DU_CACHE.clear()
             _PROJECT_DU_VER += 1
+        with _HISTORY_LOCK:
+            _HISTORY_CACHE.clear()
+        with _EVENTS_LOCK:
+            _RECENT_EVENTS.clear()
+            _WATCH_STATE.update({
+                "initialized": False,
+                "user": "",
+                "my_jobs": {},
+                "prev_usable_idle": None,
+                "last_gpu_alert_at": 0.0,
+                "alerted_quotas": set(),
+            })
     elif scan_dirs_changed:
         allowed = set(current_scan_dirs)
         with _PROJECT_DU_LOCK:
@@ -870,6 +904,8 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
         except (OSError, json.JSONDecodeError, RuntimeError) as exc:
             payload = disconnected_payload(str(exc))
             print(f"[madar-dashboard] SSH probe failed: {exc}")
+        if payload.get("cluster", {}).get("connected"):
+            _evaluate_notification_events(payload, gen=gen)
         with _CACHE_LOCK:
             _store_cache_locked(payload, du_state=du_state_before, gen=gen)
             _sync_cache_du_locked()
@@ -924,7 +960,410 @@ def load_metrics_response(force: bool = False, accept_gzip: bool = False) -> tup
     return payload, (gz if accept_gzip else raw), accept_gzip
 
 
-def load_metrics(force: bool = False) -> dict:
-    """Probe Madar over SSH and return disconnected state on failure."""
-    payload, _, _ = load_metrics_response(force=force, accept_gzip=False)
-    return payload
+def load_job_history(days: int = 7, force: bool = False) -> dict:
+    """Fetch and cache ``sacct`` history for the logged-in user over ``days`` days."""
+    clamped_days = max(1, min(int(days), 30))
+    now = time.monotonic()
+    with _HISTORY_COND:
+        cached = _HISTORY_CACHE.get(clamped_days)
+        if not force and cached is not None and (now - cached["at"]) < _HISTORY_TTL:
+            return cached["payload"]
+        if clamped_days in _HISTORY_IN_FLIGHT:
+            while clamped_days in _HISTORY_IN_FLIGHT:
+                _HISTORY_COND.wait()
+            cached = _HISTORY_CACHE.get(clamped_days)
+            if cached is not None:
+                return cached["payload"]
+        _HISTORY_IN_FLIGHT.add(clamped_days)
+
+    try:
+        with _CACHE_LOCK:
+            gen = _CACHE_GEN
+            fallback_user = _INIT_FS_CACHE["user"] or clean_login_name(settings.CURRENT.ssh_user)
+        started = time.monotonic()
+        raw = run_remote(
+            remote.build_sacct_history_command(clamped_days),
+            timeout=max(settings.CURRENT.ssh_timeout, 25),
+        )
+        elapsed_ms = max(round((time.monotonic() - started) * 1000), 1)
+        parsed = parse_sacct_history(raw, include_active=False)
+        payload = {
+            "ok": True,
+            "days": clamped_days,
+            "user": clean_login_name(parsed["user"]) or fallback_user,
+            "probe_ms": elapsed_ms,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "summary": parsed["summary"],
+            "jobs": parsed["jobs"],
+        }
+        with _CACHE_LOCK:
+            same_gen = gen == _CACHE_GEN
+        if same_gen:
+            with _HISTORY_LOCK:
+                _HISTORY_CACHE[clamped_days] = {"at": time.monotonic(), "payload": payload}
+        return payload
+    except subprocess.TimeoutExpired as exc:
+        secs = f"{exc.timeout:g}s" if exc.timeout else "timeout"
+        return {"ok": False, "days": clamped_days, "error": f"SSH history query timed out after {secs}"}
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "days": clamped_days, "error": str(exc)}
+    finally:
+        with _HISTORY_COND:
+            _HISTORY_IN_FLIGHT.discard(clamped_days)
+            _HISTORY_COND.notify_all()
+
+
+def inspect_user_job(job_id: str, max_lines: int = 250, max_bytes: int = 65536) -> dict:
+    """Fetch read-only ``scontrol``/``sacct`` details and ``stdout``/``stderr`` tail for one own job."""
+    norm_id = (job_id or "").strip()
+    if not is_valid_job_id(norm_id):
+        return {"ok": False, "error_kind": "invalid", "error": "Invalid Slurm job ID"}
+    clamped_lines = max(20, min(int(max_lines), 1000))
+    clamped_bytes = max(4096, min(int(max_bytes), 262144))
+    try:
+        started = time.monotonic()
+        raw = run_remote(
+            remote.build_job_inspect_command(norm_id, max_bytes=clamped_bytes),
+            timeout=max(settings.CURRENT.ssh_timeout, 20),
+        )
+        elapsed_ms = max(round((time.monotonic() - started) * 1000), 1)
+        sections = remote.split_inspect_sections(raw)
+        result = parse_job_inspect(sections, job_id=norm_id, max_lines=clamped_lines, max_bytes=clamped_bytes)
+        result["probe_ms"] = elapsed_ms
+        result["fetched_at"] = datetime.now(timezone.utc).isoformat()
+        return result
+    except subprocess.TimeoutExpired as exc:
+        secs = f"{exc.timeout:g}s" if exc.timeout else "timeout"
+        return {"ok": False, "error_kind": "timeout", "error": f"SSH inspect timed out after {secs}"}
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error_kind": "ssh_error", "error": str(exc)}
+
+
+def note_desktop_client_poll() -> None:
+    """Record that the Tauri desktop background poller is alive and handling OS notifications."""
+    global _LAST_DESKTOP_POLL_AT
+    with _DESKTOP_POLL_LOCK:
+        _LAST_DESKTOP_POLL_AT = time.monotonic()
+
+
+def is_desktop_shell_active() -> bool:
+    """Return True if the Tauri desktop shell polled within the last 6 minutes."""
+    with _DESKTOP_POLL_LOCK:
+        if _LAST_DESKTOP_POLL_AT <= 0.0:
+            return False
+        ttl = max((settings.CURRENT.refresh_ms / 1000.0) * 2.5, 120.0)
+        return (time.monotonic() - _LAST_DESKTOP_POLL_AT) <= ttl
+
+
+def latest_event_seq() -> int:
+    with _EVENTS_LOCK:
+        return _EVENT_SEQ
+
+
+def get_events_since(since_seq: int = 0) -> dict:
+    with _EVENTS_LOCK:
+        seq = _EVENT_SEQ
+        events = [ev for ev in _RECENT_EVENTS if ev["seq"] > since_seq]
+    return {"ok": True, "latest_seq": seq, "events": events}
+
+
+def send_test_notification(lang: str = "zh") -> dict:
+    is_en = (lang or "").lower().startswith("en")
+    title = "Madar HPC Monitor · Test Alert" if is_en else "Madar HPC 监控 · 测试通知"
+    body = (
+        "System notifications are active for job transitions, idle GPU alerts and storage quotas."
+        if is_en
+        else "本机通知已就绪：任务上机/异常退出、空闲卡蹲卡与存储配额超限将自动提醒。"
+    )
+    sent_os = False
+    if is_desktop_shell_active():
+        sent_os = platforms.current().send_notification(title, body)
+    return {"ok": True, "desktop_dispatched": sent_os, "title": title, "body": body}
+
+
+def _append_event_locked(
+    kind: str,
+    level: str,
+    title_zh: str,
+    body_zh: str,
+    title_en: str,
+    body_en: str,
+    job_id: str = "",
+) -> dict:
+    global _EVENT_SEQ
+    _EVENT_SEQ += 1
+    ev = {
+        "seq": _EVENT_SEQ,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "kind": kind,
+        "level": level,
+        "job_id": job_id,
+        "title_zh": title_zh,
+        "body_zh": body_zh,
+        "title_en": title_en,
+        "body_en": body_en,
+    }
+    _RECENT_EVENTS.append(ev)
+    return ev
+
+
+def _current_quota_breaches(storage: dict) -> list[tuple[str, str, str, str, str]]:
+    """Return ``(key, title_zh, body_zh, title_en, body_en)`` for quotas >=90% or over soft limit."""
+    breaches: list[tuple[str, str, str, str, str]] = []
+    home_used = float(storage.get("home_used_gb") or 0.0)
+    home_quota = float(storage.get("home_quota_gb") or 0.0)
+    if home_quota > 0:
+        pct = round(home_used / home_quota * 100.0, 1)
+        if pct >= 90.0:
+            breaches.append((
+                "home",
+                "⚠ 主目录配额告警 ($HOME)",
+                f"已用 {home_used:.1f} / {home_quota:.0f} GB ({pct}%)，满额后将无法提交新的 Slurm 作业",
+                "⚠ Home Quota Warning ($HOME)",
+                f"Used {home_used:.1f} / {home_quota:.0f} GB ({pct}%). New Slurm jobs fail once full.",
+            ))
+    for proj in (storage.get("project") or {}).get("quotas") or []:
+        p_name = proj.get("name") or ""
+        p_used = float(proj.get("used_tb") or 0.0)
+        p_quota = float(proj.get("quota_tb") or 0.0)
+        p_soft = bool(proj.get("over_soft"))
+        if p_name and p_quota > 0:
+            pct = round(p_used / p_quota * 100.0, 1)
+            if p_soft or pct >= 90.0:
+                soft_zh = "（已超软配额）" if p_soft else ""
+                soft_en = " (over soft limit)" if p_soft else ""
+                breaches.append((
+                    f"proj:{p_name}",
+                    f"⚠ 项目存储配额告警 (/dpc/{p_name})",
+                    f"/dpc/{p_name} 已用 {p_used:.2f} / {p_quota:.2f} TiB ({pct}%){soft_zh}",
+                    f"⚠ Project Quota Warning (/dpc/{p_name})",
+                    f"/dpc/{p_name} used {p_used:.2f} / {p_quota:.2f} TiB ({pct}%){soft_en}",
+                ))
+    return breaches
+
+
+def _quota_usage_pct_map(storage: dict) -> dict[str, tuple[float, bool]]:
+    out: dict[str, tuple[float, bool]] = {}
+    home_quota = float(storage.get("home_quota_gb") or 0.0)
+    if home_quota > 0:
+        out["home"] = (float(storage.get("home_used_gb") or 0.0) / home_quota * 100.0, False)
+    for proj in (storage.get("project") or {}).get("quotas") or []:
+        p_name = proj.get("name") or ""
+        p_quota = float(proj.get("quota_tb") or 0.0)
+        if p_name and p_quota > 0:
+            out[f"proj:{p_name}"] = (float(proj.get("used_tb") or 0.0) / p_quota * 100.0, bool(proj.get("over_soft")))
+    return out
+
+
+def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list[dict]:
+    """Compare ``payload`` against the previous snapshot and record user-facing transition events."""
+    cluster = payload.get("cluster") or {}
+    if not cluster.get("connected"):
+        return []
+    storage = payload.get("storage") or {}
+    user = clean_login_name(storage.get("user") or "")
+    if not user:
+        return []
+
+    current_my_jobs: dict[str, dict] = {}
+    for job in payload.get("jobs") or []:
+        if job.get("is_mine") or job.get("owner") == user:
+            jid = str(job.get("id") or "").strip()
+            if jid:
+                current_my_jobs[jid] = {
+                    "id": jid,
+                    "name": job.get("name") or jid,
+                    "status": job.get("status") or "",
+                    "node": job.get("node") or "",
+                    "gpus": to_int(str(job.get("gpus") or 0), 0),
+                }
+
+    usable_idle = max(to_int(str(cluster.get("gpu_idle") or 0), 0) - to_int(str(cluster.get("gpu_stranded") or 0), 0), 0)
+    breaches = _current_quota_breaches(storage)
+    usage_map = _quota_usage_pct_map(storage)
+
+    with _EVENTS_LOCK:
+        if not _WATCH_STATE["initialized"] or _WATCH_STATE["user"] != user:
+            _WATCH_STATE.update({
+                "initialized": True,
+                "user": user,
+                "my_jobs": current_my_jobs,
+                "prev_usable_idle": usable_idle,
+                "last_gpu_alert_at": 0.0,
+                "alerted_quotas": {b[0] for b in breaches},
+            })
+            return []
+
+        prev_my_jobs = dict(_WATCH_STATE["my_jobs"])
+        prev_usable_idle = _WATCH_STATE["prev_usable_idle"]
+        last_gpu_alert_at = float(_WATCH_STATE["last_gpu_alert_at"])
+        alerted_quotas = set(_WATCH_STATE["alerted_quotas"])
+
+    notify_jobs_on = bool(settings.CURRENT.notify_jobs)
+    disappeared_ids = (
+        [jid for jid in prev_my_jobs if jid not in current_my_jobs and is_valid_job_id(jid)]
+        if notify_jobs_on
+        else []
+    )
+
+    sacct_by_id: dict[str, dict] = {}
+    if disappeared_ids:
+        with _HISTORY_LOCK:
+            _HISTORY_CACHE.clear()
+        try:
+            sacct_raw = run_remote(
+                remote.build_sacct_jobs_command(disappeared_ids[:12]),
+                timeout=min(max(settings.CURRENT.ssh_timeout, 10), 15),
+            )
+            sacct_parsed = parse_sacct_history(sacct_raw, include_active=False)
+            sacct_by_id = {item["id"]: item for item in sacct_parsed["jobs"]}
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+            sacct_by_id = {}
+
+    if gen is not None:
+        with _CACHE_LOCK:
+            if gen != _CACHE_GEN:
+                return []
+
+    emitted: list[dict] = []
+    now = time.monotonic()
+    with _EVENTS_LOCK:
+        if _WATCH_STATE["user"] != user:
+            return []
+
+        if notify_jobs_on:
+            for jid, cur in current_my_jobs.items():
+                prev = prev_my_jobs.get(jid)
+                if prev and prev["status"] != "RUNNING" and cur["status"] == "RUNNING":
+                    node_zh = cur["node"] or "计算节点"
+                    node_en = cur["node"] or "compute node"
+                    emitted.append(_append_event_locked(
+                        kind="job_started",
+                        level="info",
+                        title_zh=f"▶ 任务已上机运行 · #{jid}",
+                        body_zh=f"{cur['name']} 已在 {node_zh} 启动 ({cur['gpus']} GPU)",
+                        title_en=f"▶ Job Started · #{jid}",
+                        body_en=f"{cur['name']} is now RUNNING on {node_en} ({cur['gpus']} GPU)",
+                        job_id=jid,
+                    ))
+
+            for jid in disappeared_ids:
+                prev = prev_my_jobs[jid]
+                rec = sacct_by_id.get(jid)
+                jname = (rec["name"] if rec else prev["name"]) or jid
+                if rec and rec["diagnosis"] == "oom":
+                    rss_note = (
+                        f"峰值 {rec['max_rss_gb']:.1f}/{round(rec['node_alloc_mem_gb'])}G · "
+                        if (rec["max_rss_gb"] is not None and rec["node_alloc_mem_gb"] > 0)
+                        else ""
+                    )
+                    rss_en = (
+                        f"peak {rec['max_rss_gb']:.1f}/{round(rec['node_alloc_mem_gb'])}G · "
+                        if (rec["max_rss_gb"] is not None and rec["node_alloc_mem_gb"] > 0)
+                        else ""
+                    )
+                    emitted.append(_append_event_locked(
+                        kind="job_finished",
+                        level="error",
+                        title_zh=f"⚠ 任务内存溢出 (OOM) · #{jid}",
+                        body_zh=f"{jname} 因超出内存上限终止（{rss_note}耗时 {rec['elapsed']}）",
+                        title_en=f"⚠ Job OOM Killed · #{jid}",
+                        body_en=f"{jname} exceeded memory limit ({rss_en}elapsed {rec['elapsed']})",
+                        job_id=jid,
+                    ))
+                elif rec and rec["diagnosis"] == "timeout":
+                    emitted.append(_append_event_locked(
+                        kind="job_finished",
+                        level="warn",
+                        title_zh=f"⏱ 任务达到墙钟时限 · #{jid}",
+                        body_zh=f"{jname} 运行 {rec['elapsed']} 触达 --time 时限退出",
+                        title_en=f"⏱ Job Timed Out · #{jid}",
+                        body_en=f"{jname} reached walltime limit after {rec['elapsed']}",
+                        job_id=jid,
+                    ))
+                elif rec and rec["diagnosis"] in {"failed", "node_fail"}:
+                    emitted.append(_append_event_locked(
+                        kind="job_finished",
+                        level="error",
+                        title_zh=f"⚠ 任务异常退出 ({rec['state']}) · #{jid}",
+                        body_zh=f"{jname} 退出码 {rec['exit_code']} · 运行 {rec['elapsed']}",
+                        title_en=f"⚠ Job Failed ({rec['state']}) · #{jid}",
+                        body_en=f"{jname} exited with {rec['exit_code']} after {rec['elapsed']}",
+                        job_id=jid,
+                    ))
+                elif rec and rec["state"] == "CANCELLED":
+                    emitted.append(_append_event_locked(
+                        kind="job_finished",
+                        level="info",
+                        title_zh=f"任务已取消 · #{jid}",
+                        body_zh=f"{jname} 已取消（运行 {rec['elapsed']}）",
+                        title_en=f"Job Cancelled · #{jid}",
+                        body_en=f"{jname} was cancelled (elapsed {rec['elapsed']})",
+                        job_id=jid,
+                    ))
+                else:
+                    el_zh = f"（耗时 {rec['elapsed']}）" if rec and rec.get("elapsed") else ""
+                    el_en = f" (elapsed {rec['elapsed']})" if rec and rec.get("elapsed") else ""
+                    emitted.append(_append_event_locked(
+                        kind="job_finished",
+                        level="ok",
+                        title_zh=f"✓ 任务已完成 · #{jid}",
+                        body_zh=f"{jname} 已运行结束{el_zh}",
+                        title_en=f"✓ Job Completed · #{jid}",
+                        body_en=f"{jname} finished{el_en}",
+                        job_id=jid,
+                    ))
+
+        min_gpus = int(settings.CURRENT.notify_gpu_idle_min or 0)
+        if (
+            min_gpus > 0
+            and prev_usable_idle is not None
+            and prev_usable_idle < min_gpus
+            and usable_idle >= min_gpus
+            and (last_gpu_alert_at == 0.0 or (now - last_gpu_alert_at) >= _GPU_ALERT_COOLDOWN)
+        ):
+            free_nodes: list[str] = []
+            for node in payload.get("nodes") or []:
+                if node.get("mode") != "normal":
+                    continue
+                n_free = max(to_int(str(node.get("total") or 0)) - to_int(str(node.get("allocated") or 0)), 0)
+                n_usable = max(n_free - to_int(str(node.get("stranded_gpus") or 0)), 0)
+                if n_usable > 0:
+                    free_nodes.append(f"{node['name']}×{n_usable}")
+            nodes_note_zh = f"（节点：{', '.join(free_nodes[:4])}）" if free_nodes else ""
+            nodes_note_en = f" (nodes: {', '.join(free_nodes[:4])})" if free_nodes else ""
+            emitted.append(_append_event_locked(
+                kind="gpu_available",
+                level="ok",
+                title_zh=f"⚡ 空闲 GPU 提醒：{usable_idle} 张可用",
+                body_zh=f"集群已释放 {usable_idle} 张非搁浅可调度 GPU，达到提醒阈值 ≥{min_gpus} 张{nodes_note_zh}",
+                title_en=f"⚡ Idle GPUs Ready: {usable_idle} Available",
+                body_en=f"{usable_idle} non-stranded GPUs are now schedulable (threshold ≥{min_gpus}){nodes_note_en}",
+            ))
+            last_gpu_alert_at = now
+
+        for key in list(alerted_quotas):
+            pct, over_soft = usage_map.get(key, (0.0, False))
+            if not over_soft and pct < 85.0:
+                alerted_quotas.discard(key)
+
+        if settings.CURRENT.notify_quota:
+            for key, t_zh, b_zh, t_en, b_en in breaches:
+                if key not in alerted_quotas:
+                    alerted_quotas.add(key)
+                    emitted.append(_append_event_locked(
+                        kind="quota_alert",
+                        level="warn",
+                        title_zh=t_zh,
+                        body_zh=b_zh,
+                        title_en=t_en,
+                        body_en=b_en,
+                    ))
+
+        _WATCH_STATE.update({
+            "my_jobs": current_my_jobs,
+            "prev_usable_idle": usable_idle,
+            "last_gpu_alert_at": last_gpu_alert_at,
+            "alerted_quotas": alerted_quotas,
+        })
+    return emitted

@@ -74,6 +74,21 @@ def _prepare_root(root: Path, user: str) -> tuple[Path, Path]:
             entry.mkdir(exist_ok=True)
     for name in (DATA / "dpc_dirs.txt").read_text(encoding="utf-8").split():
         (dpc / name).mkdir(parents=True, exist_ok=True)
+    outputs_dir = home / "outputs"
+    if outputs_dir.is_dir():
+        (outputs_dir / "slurm-4815160.out").write_text(
+            "[2026-12-19 07:00:12] Distributed init rank 0/2 on gpu-01 (2x NVIDIA H200)\n"
+            "Epoch 1/3:  25%|██▌       | 250/1000 [02:10<06:30, 1.92it/s]\r"
+            "Epoch 1/3: 100%|██████████| 1000/1000 [08:40<00:00, 1.92it/s, loss=0.842]\n"
+            "Epoch 2/3:  60%|██████    | 600/1000 [05:12<03:28, 1.92it/s, loss=0.613]",
+            encoding="utf-8",
+        )
+        (outputs_dir / "slurm-4814820.out").write_text(
+            "[2026-12-18 17:42:14] Loading optimizer states into host RAM...\n"
+            "slurmstepd: error: Detected 1 oom_kill event in StepId=4814820.batch. "
+            "Some of the step tasks have been OOM Killed.\n",
+            encoding="utf-8",
+        )
     return home, dpc
 
 

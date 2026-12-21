@@ -28,14 +28,24 @@ import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import paths
+from . import APP_VERSION, paths, platforms
 from .collector import (
     add_project_scan_dir,
+    get_events_since,
+    inspect_user_job,
+    is_desktop_shell_active,
+    latest_event_seq,
+    load_job_history,
     load_metrics_response,
+    note_desktop_client_poll,
     remove_project_scan_dir,
+    send_test_notification,
     trigger_project_du_scan,
     update_settings,
 )
+
+RELEASES_URL = "https://github.com/Yiozolm/WatchMadar/releases"
+RELEASES_API_URL = "https://api.github.com/repos/Yiozolm/WatchMadar/releases/latest"
 from .settings import get_settings
 from .ssh import test_connection
 
@@ -145,6 +155,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         accept_gzip = self._accepts_gzip()
 
         if path == "/api/metrics":
+            if self.headers.get("X-WatchMadar-Client") == "desktop":
+                note_desktop_client_poll()
             query = parse_qs(parsed.query)
             force = query.get("force", ["0"])[0] == "1"
             _, data, is_gz = load_metrics_response(force=force, accept_gzip=accept_gzip)
@@ -154,7 +166,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 cache_control="no-store",
                 is_gzip=is_gz,
                 vary_encoding=True,
-                extra_headers={"X-Refresh-Ms": str(get_settings()["refresh_ms"])},
+                extra_headers={
+                    "X-Refresh-Ms": str(get_settings()["refresh_ms"]),
+                    "X-Desktop-Shell": "1" if is_desktop_shell_active() else "0",
+                    "X-Latest-Event-Seq": str(latest_event_seq()),
+                },
             )
             return
 
@@ -171,8 +187,75 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        if path == "/api/jobs/history":
+            query = parse_qs(parsed.query)
+            try:
+                days = int(query.get("days", ["7"])[0])
+            except (TypeError, ValueError):
+                days = 7
+            force = query.get("force", ["0"])[0] == "1"
+            result = load_job_history(days=days, force=force)
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+
+        if path == "/api/jobs/inspect":
+            query = parse_qs(parsed.query)
+            job_id = query.get("id", [""])[0]
+            try:
+                lines = int(query.get("lines", ["250"])[0])
+            except (TypeError, ValueError):
+                lines = 250
+            result = inspect_user_job(job_id=job_id, max_lines=lines)
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+
         if path == "/health":
             self._write_bytes(b'{"status":"ok"}', "application/json")
+            return
+
+        if path == "/api/version":
+            raw = json.dumps(
+                {
+                    "version": APP_VERSION,
+                    "releases_url": RELEASES_URL,
+                    "releases_api": RELEASES_API_URL,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self._write_bytes(raw, "application/json; charset=utf-8", cache_control="no-store")
+            return
+
+        if path == "/api/events":
+            query = parse_qs(parsed.query)
+            try:
+                since = max(0, int(query.get("since", ["0"])[0]))
+            except (TypeError, ValueError):
+                since = 0
+            raw = json.dumps(get_events_since(since), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
             return
 
         asset = _get_static_asset(path)
@@ -292,6 +375,29 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 is_gzip=data is not raw,
                 vary_encoding=True,
             )
+            return
+        if path == "/api/events/test":
+            body = self._read_json_body()
+            if body is None:
+                return
+            lang = str(body.get("lang") or "zh")
+            raw = json.dumps(send_test_notification(lang=lang), ensure_ascii=False).encode("utf-8")
+            self._write_bytes(raw, "application/json; charset=utf-8", cache_control="no-store")
+            return
+        if path == "/api/open-release":
+            body = self._read_json_body()
+            if body is None:
+                return
+            url = str(body.get("url") or RELEASES_URL).strip()
+            if not url.startswith(RELEASES_URL):
+                url = RELEASES_URL
+            try:
+                platforms.current().open_url(url)
+                result = {"ok": True, "url": url}
+            except OSError as exc:
+                result = {"ok": False, "error": str(exc)}
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            self._write_bytes(raw, "application/json; charset=utf-8", cache_control="no-store")
             return
         self.send_error(404)
 

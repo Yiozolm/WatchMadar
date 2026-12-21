@@ -44,14 +44,29 @@ class SettingsValidationTest(unittest.TestCase):
             "ssh_timeout": 5,
             "refresh_ms": 30000,
             "project_scan_dirs": ["/dpc/kuex0095/100069958_ku/", "/dpc/kuex0095", "/etc/passwd", "/dpc/kuex0095/100069958_ku"],
+            "notify_jobs": False,
+            "notify_gpu_idle_min": 4,
+            "notify_quota": False,
         })
-        settings.apply_settings({"ssh_host": "-oProxyCommand=x", "ssh_user": "a b", "ssh_port": "99999", "ssh_timeout": 999, "refresh_ms": 1234})
+        settings.apply_settings({
+            "ssh_host": "-oProxyCommand=x",
+            "ssh_user": "a b",
+            "ssh_port": "99999",
+            "ssh_timeout": 999,
+            "refresh_ms": 1234,
+            "notify_jobs": "yes",
+            "notify_gpu_idle_min": 3,
+            "notify_quota": 1,
+        })
         current = settings.get_settings()
         self.assertEqual(current["ssh_host"], "login.example.org")
         self.assertEqual(current["ssh_port"], "2222")
         self.assertEqual(current["ssh_timeout"], 60.0)
         self.assertEqual(current["refresh_ms"], 30000)
         self.assertEqual(current["project_scan_dirs"], ["/dpc/kuex0095/100069958_ku"])
+        self.assertFalse(current["notify_jobs"])
+        self.assertEqual(current["notify_gpu_idle_min"], 4)
+        self.assertFalse(current["notify_quota"])
 
     def test_save_and_load_round_trip(self):
         path = Path(tempfile.mkdtemp()) / "settings.local.json"
@@ -305,6 +320,32 @@ class ServerBindTest(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 body = json.loads(resp.read())
             self.assertFalse(body["ok"])
+
+            with urllib.request.urlopen(base + "/api/version", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                ver_body = json.loads(resp.read())
+            self.assertIn("version", ver_body)
+            self.assertTrue(ver_body["releases_url"].startswith("https://github.com/"))
+
+            with mock.patch.object(http_server, "load_job_history", return_value={"ok": True, "days": 14, "jobs": [], "summary": {}}) as hist_mock:
+                with urllib.request.urlopen(base + "/api/jobs/history?days=14&force=1", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    hist_body = json.loads(resp.read())
+                self.assertTrue(hist_body["ok"])
+                hist_mock.assert_called_once_with(days=14, force=True)
+
+            with mock.patch.object(http_server, "inspect_user_job", return_value={"ok": True, "job": {"id": "4815160"}}) as insp_mock:
+                with urllib.request.urlopen(base + "/api/jobs/inspect?id=4815160&lines=150", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    insp_body = json.loads(resp.read())
+                self.assertTrue(insp_body["ok"])
+                insp_mock.assert_called_once_with(job_id="4815160", max_lines=150)
+
+            with urllib.request.urlopen(base + "/api/events?since=0", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                ev_body = json.loads(resp.read())
+            self.assertTrue(ev_body["ok"])
+            self.assertIn("events", ev_body)
         finally:
             server.shutdown()
             server.server_close()

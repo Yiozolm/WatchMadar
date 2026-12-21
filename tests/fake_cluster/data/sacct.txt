@@ -1,0 +1,9 @@
+4815160|llama-ft-lora|kuex0095|gpu|normal|RUNNING|0:0|1-02:13:44|94424|3-00:00:00|256G|16|1|billing=16,cpu=16,gres/gpu:h200=2,gres/gpu=2,mem=256G,node=1||12-08:12:00|2026-12-19T07:00:00|Unknown|gpu-01|__FAKE_HOME__/projects
+4814820|qwen-72b-sft|kuex0095|gpu|normal|OUT_OF_MEMORY|0:9|03:42:15|13335|1-00:00:00|128G|16|1|billing=16,cpu=16,gres/gpu:h200=4,gres/gpu=4,mem=128G,node=1||1-18:20:10|2026-12-18T14:00:00|2026-12-18T17:42:15|gpu-04|__FAKE_HOME__/projects
+4814820.batch|batch|kuex0095|||OUT_OF_MEMORY|0:9|03:42:15|13335||128G|16|1|cpu=16,mem=128G,node=1|133955584K|1-18:19:50|2026-12-18T14:00:00|2026-12-18T17:42:15|gpu-04|
+4814510|eval-mmlu-all|kuex0095|gpu|normal|COMPLETED|0:0|06:15:00|22500|12:00:00|256G|16|1|billing=16,cpu=16,gres/gpu:h200=1,gres/gpu=1,mem=256G,node=1||2-08:30:00|2026-12-17T09:00:00|2026-12-17T15:15:00|gpu-01|__FAKE_HOME__/projects
+4814510.batch|batch|kuex0095|||COMPLETED|0:0|06:15:00|22500||256G|16|1|cpu=16,mem=256G,node=1|19398656K|2-08:28:12|2026-12-17T09:00:00|2026-12-17T15:15:00|gpu-01|
+4814105|rlhf-ppo-rollout|kuex0095|gpu|normal|TIMEOUT|0:15|1-00:00:12|86412|1-00:00:00|256G|32|1|billing=32,cpu=32,gres/gpu:h200=4,gres/gpu=4,mem=256G,node=1||22-04:10:00|2026-12-16T08:00:00|2026-12-17T08:00:12|gpu-02|__FAKE_HOME__/projects
+4814105.batch|batch|kuex0095|||CANCELLED|0:15|1-00:00:12|86412||256G|32|1|cpu=32,mem=256G,node=1|198180864K|22-04:08:00|2026-12-16T08:00:00|2026-12-17T08:00:12|gpu-02|
+4813990|data-tokenize|teach0030|gpu|normal|COMPLETED|0:0|02:20:00|8400|04:00:00|64G|8|1|billing=8,cpu=8,gres/gpu:h200=1,gres/gpu=1,mem=64G,node=1||15:45:00|2026-12-15T11:00:00|2026-12-15T13:20:00|gpu-03|__FAKE_HOME__/projects
+4813990.batch|batch|teach0030|||COMPLETED|0:0|02:20:00|8400||64G|8|1|cpu=8,mem=64G,node=1|46137344K|15:44:20|2026-12-15T11:00:00|2026-12-15T13:20:00|gpu-03|

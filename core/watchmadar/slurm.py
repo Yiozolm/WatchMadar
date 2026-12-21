@@ -22,6 +22,102 @@ _REASON_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
 _NODELIST_BRACKET_RE = re.compile(r"^([^\[\]]*)\[([0-9,\-]+)\](.*)$")
 _ARRAY_SPEC_RE = re.compile(r"_\[([0-9,\-:]+)(?:%(\d+))?\]$")
 _BLOCKED_REASON_PREFIX_RE = re.compile(r"^(?:QOS|Assoc)(?:Max|Grp|Min)")
+_JOB_ID_RE = re.compile(r"^\d{1,16}(?:_\d{1,8})?$")
+_SLURM_MEM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([KMGTPE]?)(?:i?B)?([cn]?)\s*$", re.IGNORECASE)
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+_MEM_UNIT_BYTES = {
+    "": 1,
+    "K": 1024,
+    "M": 1024 ** 2,
+    "G": 1024 ** 3,
+    "T": 1024 ** 4,
+    "P": 1024 ** 5,
+    "E": 1024 ** 6,
+}
+
+_ACTIVE_JOB_STATES = {
+    "RUNNING",
+    "PENDING",
+    "CONFIGURING",
+    "COMPLETING",
+    "RESIZING",
+    "SUSPENDED",
+    "REQUEUED",
+    "STAGE_OUT",
+}
+
+
+def is_valid_job_id(value: str | None) -> bool:
+    """Return True for a concrete Slurm job ID (``4815160`` or ``4815800_1``)."""
+    return bool(value and _JOB_ID_RE.match(value.strip()))
+
+
+def parse_slurm_mem_bytes(value: str | None) -> int | None:
+    """Parse Slurm memory values (e.g. ``18432512K``, ``42.5G``, ``0``) into bytes."""
+    raw = (value or "").strip()
+    if not raw or raw.upper() in {"N/A", "NONE", "UNLIMITED", "?"}:
+        return None
+    match = _SLURM_MEM_RE.match(raw)
+    if not match:
+        return None
+    num = to_float(match.group(1), -1.0)
+    if num < 0:
+        return None
+    unit = (match.group(2) or "").upper()
+    return round(num * _MEM_UNIT_BYTES.get(unit, 1))
+
+
+def parse_req_mem_bytes(req_mem: str | None, alloc_cpus: int = 1, alloc_nodes: int = 1) -> int:
+    """Parse Slurm ``ReqMem`` (including per-CPU ``Mc`` or per-node ``Gn`` suffixes) into total bytes."""
+    raw = (req_mem or "").strip()
+    if not raw:
+        return 0
+    match = _SLURM_MEM_RE.match(raw)
+    if not match:
+        return 0
+    num = to_float(match.group(1), 0.0)
+    unit = (match.group(2) or "M").upper()
+    scope = (match.group(3) or "").lower()
+    base = round(num * _MEM_UNIT_BYTES.get(unit, 1024 ** 2))
+    if scope == "c":
+        return base * max(alloc_cpus, 1)
+    if scope == "n":
+        return base * max(alloc_nodes, 1)
+    return base
+
+
+def parse_total_cpu_seconds(text: str | None) -> float:
+    """Parse Slurm ``TotalCPU`` strings (``MM:SS.fff``, ``HH:MM:SS``, ``D-HH:MM:SS``) into seconds."""
+    raw = (text or "").strip()
+    if not raw or raw.upper() in {"N/A", "NONE", "INVALID"}:
+        return 0.0
+    days = 0
+    if "-" in raw:
+        d_part, raw = raw.split("-", 1)
+        if not d_part.isdigit():
+            return 0.0
+        days = int(d_part)
+    parts = raw.split(":")
+    try:
+        if len(parts) == 3:
+            hours = int(parts[0])
+            mins = int(parts[1])
+            secs = float(parts[2])
+        elif len(parts) == 2:
+            hours = 0
+            mins = int(parts[0])
+            secs = float(parts[1])
+        elif len(parts) == 1:
+            hours = 0
+            mins = 0
+            secs = float(parts[0])
+        else:
+            return 0.0
+    except ValueError:
+        return 0.0
+    return round(days * 86400.0 + hours * 3600.0 + mins * 60.0 + secs, 3)
 
 
 def to_int(value: str | None, default: int = 0) -> int:
@@ -1147,3 +1243,531 @@ def parse_nodes(
                 "remaining_seconds": job.get("remaining_seconds") if (busy and job) else None,
             })
     return nodes, gpus
+
+
+def normalize_sacct_state(raw_state: str | None) -> str:
+    """Normalize ``CANCELLED by 100012345`` or ``OUT_OF_MEMORY+`` to its primary token."""
+    text = (raw_state or "").strip()
+    if not text:
+        return "UNKNOWN"
+    return text.split()[0].rstrip("+").upper()
+
+
+def parse_exit_code(raw_exit: str | None) -> tuple[int, int]:
+    """Parse Slurm ``ExitCode`` (``status:signal``) into integer pair."""
+    text = (raw_exit or "").strip()
+    if ":" not in text:
+        return (to_int(text, 0), 0)
+    left, _, right = text.partition(":")
+    return (to_int(left, 0), to_int(right, 0))
+
+
+def classify_history_diagnosis(
+    state: str,
+    exit_status: int,
+    exit_signal: int,
+    elapsed_seconds: int,
+    cpus: int,
+    node_alloc_mem_gb: float,
+    mem_efficiency_pct: float | None,
+    cpu_efficiency_pct: float | None,
+) -> str:
+    """Classify a historical job into an actionable outcome / resource diagnosis tag."""
+    if state == "OUT_OF_MEMORY" or (
+        state in {"FAILED", "OUT_OF_MEMORY"} and (exit_signal == 9 or exit_status == 137)
+    ):
+        return "oom"
+    if state == "TIMEOUT":
+        return "timeout"
+    if state in {"NODE_FAIL", "BOOT_FAIL", "SYSTEM_FAILURE"}:
+        return "node_fail"
+    if state == "PREEMPTED":
+        return "preempted"
+    if state == "CANCELLED":
+        return "cancelled"
+    if state in _ACTIVE_JOB_STATES:
+        return "active"
+    if state != "COMPLETED" or exit_status != 0 or exit_signal != 0:
+        return "failed"
+    if elapsed_seconds >= 300 and node_alloc_mem_gb >= 32.0 and mem_efficiency_pct is not None and mem_efficiency_pct < 25.0:
+        return "over_mem"
+    if elapsed_seconds >= 300 and cpus >= 8 and cpu_efficiency_pct is not None and cpu_efficiency_pct < 20.0:
+        return "over_cpu"
+    return "healthy"
+
+
+def _job_numeric_sort_key(job_id: str) -> tuple[int, int]:
+    base, _, task = job_id.partition("_")
+    return (to_int(base, 0), to_int(task, 0))
+
+
+def parse_sacct_history(raw: str, include_active: bool = False) -> dict:
+    """Parse ``sacct -n -P`` output (allocation + step rows) into per-job efficiency records."""
+    grouped: dict[str, dict] = {}
+    user = ""
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped == "__MADAR_SACCT__":
+            continue
+        if stripped.startswith("USER|") and stripped.count("|") == 1:
+            user = stripped.partition("|")[2].strip()
+            continue
+        parts = line.split("|")
+        if len(parts) < 19:
+            continue
+        raw_job_id = parts[0].strip()
+        if not raw_job_id or "[" in raw_job_id:
+            continue
+        base_id = raw_job_id.split(".", 1)[0].strip()
+        if not is_valid_job_id(base_id):
+            continue
+        entry = grouped.setdefault(
+            base_id,
+            {"parent": None, "max_rss_bytes": None, "max_step_cpu": 0.0, "step_state_oom": False},
+        )
+        rss_val = parse_slurm_mem_bytes(parts[14])
+        if rss_val is not None:
+            prev_rss = entry["max_rss_bytes"]
+            entry["max_rss_bytes"] = rss_val if prev_rss is None else max(prev_rss, rss_val)
+        step_cpu = parse_total_cpu_seconds(parts[15])
+        if step_cpu > entry["max_step_cpu"]:
+            entry["max_step_cpu"] = step_cpu
+        row_state = normalize_sacct_state(parts[5])
+        if row_state == "OUT_OF_MEMORY":
+            entry["step_state_oom"] = True
+        if "." not in raw_job_id:
+            entry["parent"] = parts
+
+    jobs: list[dict] = []
+    gib = float(1024 ** 3)
+    for base_id, info in grouped.items():
+        parts = info["parent"]
+        if not parts:
+            continue
+        state_raw = parts[5].strip()
+        state = "OUT_OF_MEMORY" if info["step_state_oom"] and normalize_sacct_state(state_raw) in {"FAILED", "CANCELLED", "OUT_OF_MEMORY"} else normalize_sacct_state(state_raw)
+        if not include_active and state in _ACTIVE_JOB_STATES:
+            continue
+
+        name = parts[1].strip()
+        account = parts[2].strip()
+        partition = parts[3].strip()
+        qos = parts[4].strip() or "normal"
+        exit_code = parts[6].strip() or "0:0"
+        exit_status, exit_signal = parse_exit_code(exit_code)
+        elapsed_str = parts[7].strip()
+        elapsed_raw = to_int(parts[8].strip(), -1)
+        elapsed_seconds = elapsed_raw if elapsed_raw >= 0 else (parse_slurm_seconds(elapsed_str) or 0)
+        time_limit = parts[9].strip()
+        if time_limit.lower() in {"partition_limit", "none", "(null)"}:
+            time_limit = ""
+        limit_seconds = parse_slurm_seconds(time_limit)
+        time_eff = (
+            round(min(elapsed_seconds / limit_seconds * 100.0, 100.0), 1)
+            if limit_seconds and limit_seconds > 0 and elapsed_seconds > 0
+            else None
+        )
+
+        req_mem_raw = parts[10].strip()
+        alloc_cpus = max(to_int(parts[11].strip(), 0), 0)
+        alloc_nodes = max(to_int(parts[12].strip(), 1), 1)
+        alloc_tres = parts[13].strip()
+        if not alloc_cpus:
+            alloc_cpus = _cpu_count_from_tres(alloc_tres)
+        gpus = _gpu_count_from_tres(alloc_tres)
+        gpu_model = _model_from_gres(alloc_tres) if gpus > 0 else ""
+
+        tres_mem_mb = _mem_mb_from_tres(alloc_tres)
+        alloc_mem_bytes = tres_mem_mb * (1024 ** 2) if tres_mem_mb > 0 else parse_req_mem_bytes(req_mem_raw, alloc_cpus, alloc_nodes)
+        alloc_mem_gb = round(alloc_mem_bytes / gib, 2) if alloc_mem_bytes > 0 else 0.0
+        # Slurm MaxRSS reports peak RSS of a single node/task, so compare multi-node
+        # jobs against per-node allocated RAM rather than multi-node aggregate RAM.
+        node_alloc_mem_bytes = alloc_mem_bytes / max(alloc_nodes, 1) if alloc_mem_bytes > 0 else 0.0
+        node_alloc_mem_gb = round(node_alloc_mem_bytes / gib, 2) if node_alloc_mem_bytes > 0 else 0.0
+
+        max_rss_bytes = info["max_rss_bytes"]
+        max_rss_gb = round(max_rss_bytes / gib, 2) if max_rss_bytes is not None else None
+        mem_eff = (
+            round(min(max_rss_bytes / node_alloc_mem_bytes * 100.0, 100.0), 1)
+            if max_rss_bytes is not None and node_alloc_mem_bytes > 0 and elapsed_seconds > 0
+            else None
+        )
+
+        parent_cpu = parse_total_cpu_seconds(parts[15])
+        total_cpu_seconds = max(parent_cpu, info["max_step_cpu"])
+        core_wall_seconds = alloc_cpus * elapsed_seconds
+        cpu_eff = (
+            round(min(total_cpu_seconds / core_wall_seconds * 100.0, 100.0), 1)
+            if core_wall_seconds > 0 and elapsed_seconds >= 10 and total_cpu_seconds > 0
+            else (0.0 if core_wall_seconds > 0 and elapsed_seconds >= 10 and state == "COMPLETED" else None)
+        )
+
+        start_ts = parts[16].strip()
+        if start_ts.lower() in {"unknown", "none", "n/a"}:
+            start_ts = ""
+        end_ts = parts[17].strip()
+        if end_ts.lower() in {"unknown", "none", "n/a"}:
+            end_ts = ""
+        node_clean = parts[18].strip()
+        if node_clean.lower() in {"none assigned", "(null)", "none"}:
+            node_clean = ""
+        work_dir = "|".join(parts[19:]).strip() if len(parts) >= 20 else ""
+
+        gpu_hours = round(gpus * elapsed_seconds / 3600.0, 2) if gpus > 0 and elapsed_seconds > 0 else 0.0
+        diagnosis = classify_history_diagnosis(
+            state=state,
+            exit_status=exit_status,
+            exit_signal=exit_signal,
+            elapsed_seconds=elapsed_seconds,
+            cpus=alloc_cpus,
+            node_alloc_mem_gb=node_alloc_mem_gb,
+            mem_efficiency_pct=mem_eff,
+            cpu_efficiency_pct=cpu_eff,
+        )
+
+        jobs.append({
+            "id": base_id,
+            "name": name,
+            "account": account,
+            "partition": partition,
+            "qos": qos,
+            "state": state,
+            "state_raw": state_raw,
+            "exit_code": exit_code,
+            "exit_status": exit_status,
+            "exit_signal": exit_signal,
+            "elapsed": elapsed_str,
+            "elapsed_seconds": elapsed_seconds,
+            "time_limit": time_limit,
+            "limit_seconds": limit_seconds,
+            "time_efficiency_pct": time_eff,
+            "gpus": gpus,
+            "gpu_model": gpu_model,
+            "cpus": alloc_cpus,
+            "nodes": alloc_nodes,
+            "node": node_clean,
+            "req_mem": req_mem_raw,
+            "alloc_mem_gb": alloc_mem_gb,
+            "node_alloc_mem_gb": node_alloc_mem_gb,
+            "max_rss_gb": max_rss_gb,
+            "mem_efficiency_pct": mem_eff,
+            "total_cpu_seconds": total_cpu_seconds,
+            "cpu_efficiency_pct": cpu_eff,
+            "gpu_hours": gpu_hours,
+            "start": start_ts,
+            "end": end_ts,
+            "work_dir": work_dir,
+            "diagnosis": diagnosis,
+        })
+
+    jobs.sort(key=lambda j: (j["end"] or j["start"] or "", _job_numeric_sort_key(j["id"])), reverse=True)
+
+    completed_jobs = [j for j in jobs if j["state"] == "COMPLETED"]
+    oom_count = sum(1 for j in jobs if j["diagnosis"] == "oom")
+    timeout_count = sum(1 for j in jobs if j["diagnosis"] == "timeout")
+    cancelled_count = sum(1 for j in jobs if j["state"] == "CANCELLED")
+    failed_count = sum(
+        1 for j in jobs if j["diagnosis"] in {"oom", "timeout", "node_fail", "failed"}
+    )
+    inefficient_count = sum(1 for j in jobs if j["diagnosis"] in {"over_mem", "over_cpu"})
+    total_gpu_hours = round(sum(j["gpu_hours"] for j in jobs), 1)
+    failed_gpu_hours = round(
+        sum(j["gpu_hours"] for j in jobs if j["diagnosis"] in {"oom", "timeout", "node_fail", "failed"}),
+        1,
+    )
+    mem_samples = [
+        j["mem_efficiency_pct"]
+        for j in completed_jobs
+        if j["elapsed_seconds"] >= 60 and j["mem_efficiency_pct"] is not None
+    ]
+    cpu_samples = [
+        j["cpu_efficiency_pct"]
+        for j in completed_jobs
+        if j["elapsed_seconds"] >= 60 and j["cpu_efficiency_pct"] is not None
+    ]
+
+    return {
+        "user": user,
+        "jobs": jobs,
+        "summary": {
+            "total_jobs": len(jobs),
+            "completed_jobs": len(completed_jobs),
+            "failed_jobs": failed_count,
+            "oom_jobs": oom_count,
+            "timeout_jobs": timeout_count,
+            "cancelled_jobs": cancelled_count,
+            "inefficient_jobs": inefficient_count,
+            "total_gpu_hours": total_gpu_hours,
+            "failed_gpu_hours": failed_gpu_hours,
+            "avg_mem_efficiency_pct": round(sum(mem_samples) / len(mem_samples), 1) if mem_samples else None,
+            "avg_cpu_efficiency_pct": round(sum(cpu_samples) / len(cpu_samples), 1) if cpu_samples else None,
+        },
+    }
+
+
+def normalize_terminal_log(raw: str, max_lines: int = 250) -> dict:
+    """Clean terminal log output: strip ANSI sequences and fold ``\\r`` progress-bar updates."""
+    cap = max(10, min(int(max_lines), 1000))
+    if not raw:
+        return {"text": "", "lines": 0, "total_lines": 0, "truncated_lines": False}
+    cleaned = _ANSI_OSC_RE.sub("", raw)
+    cleaned = _ANSI_CSI_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\r\n", "\n")
+
+    folded_lines: list[str] = []
+    for raw_line in cleaned.split("\n"):
+        if "\r" in raw_line:
+            buf: list[str] = []
+            for seg in raw_line.split("\r"):
+                if not seg:
+                    continue
+                if len(seg) >= len(buf):
+                    buf = list(seg)
+                else:
+                    buf[:len(seg)] = list(seg)
+            line = "".join(buf)
+        else:
+            line = raw_line
+        if "\x08" in line:
+            bs_buf: list[str] = []
+            for ch in line:
+                if ch == "\x08":
+                    if bs_buf:
+                        bs_buf.pop()
+                else:
+                    bs_buf.append(ch)
+            line = "".join(bs_buf)
+        folded_lines.append(line)
+
+    if folded_lines and folded_lines[-1] == "":
+        folded_lines.pop()
+
+    total_lines = len(folded_lines)
+    kept = folded_lines[-cap:] if total_lines > cap else folded_lines
+    return {
+        "text": "\n".join(kept),
+        "lines": len(kept),
+        "total_lines": total_lines,
+        "truncated_lines": total_lines > len(kept),
+    }
+
+
+def expand_slurm_path_pattern(
+    pattern: str,
+    job_id: str,
+    user: str = "",
+    job_name: str = "",
+    node: str = "",
+) -> str:
+    """Expand Slurm filename placeholders (``%j``, ``%A``, ``%a``, ``%u``, ``%x``, ``%N``)."""
+    text = (pattern or "").strip()
+    if not text or "%" not in text:
+        return text
+    base_id, has_us, task_id = (job_id or "").partition("_")
+    first_node = (expand_nodelist(node, limit=1) or [""])[0]
+    mapping = {
+        "%": "%",
+        "j": job_id,
+        "J": job_id,
+        "A": base_id,
+        "a": task_id if has_us else "0",
+        "u": user,
+        "x": job_name,
+        "N": first_node,
+    }
+    out: list[str] = []
+    idx = 0
+    while idx < len(text):
+        if text[idx] == "%" and idx + 1 < len(text) and text[idx + 1] in mapping:
+            out.append(mapping[text[idx + 1]])
+            idx += 2
+        else:
+            out.append(text[idx])
+            idx += 1
+    return "".join(out)
+
+
+def _parse_kv_lines(lines: list[str]) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    for line in lines:
+        key, sep, val = line.partition("|")
+        if sep:
+            meta[key.strip()] = val.strip()
+    return meta
+
+
+def parse_job_inspect(
+    sections: dict[str, list[str]],
+    job_id: str,
+    max_lines: int = 250,
+    max_bytes: int = 65536,
+) -> dict:
+    """Combine ``scontrol``, ``sacct`` and log-tail sections into a single job inspection payload."""
+    jmeta = _parse_kv_lines(sections.get("jmeta", []))
+    user = jmeta.get("USER", "")
+    if jmeta.get("FORBIDDEN") == "yes":
+        return {
+            "ok": False,
+            "error_kind": "forbidden",
+            "error": "Only your own jobs can be inspected",
+        }
+
+    scontrol_lines = [ln for ln in sections.get("scontrol", []) if ln.strip()]
+    sc_fields = parse_kv_line(scontrol_lines[0]) if scontrol_lines else {}
+
+    sacct_parsed = parse_sacct_history("\n".join(sections.get("sacct", [])), include_active=True)
+    sacct_job = next(
+        (j for j in sacct_parsed["jobs"] if j["id"] == job_id),
+        sacct_parsed["jobs"][0] if sacct_parsed["jobs"] else None,
+    )
+
+    sacct_ext_out = ""
+    sacct_ext_err = ""
+    sacct_submit_line = ""
+    for line in sections.get("sacct_ext", []):
+        parts = line.split("|")
+        if len(parts) >= 3 and parts[0].strip() == job_id:
+            sacct_ext_out = parts[1].strip()
+            sacct_ext_err = parts[2].strip()
+            sacct_submit_line = "|".join(parts[3:]).strip() if len(parts) >= 4 else ""
+            break
+
+    if not sc_fields and not sacct_job:
+        return {
+            "ok": False,
+            "error_kind": "not_found",
+            "error": f"Job {job_id} was not found in Slurm queue or accounting history",
+        }
+
+    sc_user_raw = sc_fields.get("UserId", "")
+    sc_user = sc_user_raw.split("(", 1)[0].strip() if sc_user_raw else ""
+    owner = sc_user or user
+    name = sc_fields.get("JobName") or (sacct_job["name"] if sacct_job else "")
+    state = (sc_fields.get("JobState") or (sacct_job["state"] if sacct_job else "UNKNOWN")).upper()
+    reason = sc_fields.get("Reason", "")
+    if reason.lower() in {"none", "(null)"}:
+        reason = ""
+    account = sc_fields.get("Account") or (sacct_job["account"] if sacct_job else "")
+    partition = sc_fields.get("Partition") or (sacct_job["partition"] if sacct_job else "")
+    qos = sc_fields.get("QOS") or (sacct_job["qos"] if sacct_job else "normal")
+    node = sc_fields.get("NodeList") or (sacct_job["node"] if sacct_job else "")
+    if node.lower() in {"(null)", "none", "none assigned"}:
+        node = ""
+    work_dir = sc_fields.get("WorkDir") or (sacct_job["work_dir"] if sacct_job else "")
+    command = sc_fields.get("Command") or sacct_submit_line
+    exit_code = sc_fields.get("ExitCode") or (sacct_job["exit_code"] if sacct_job else "0:0")
+    elapsed = sc_fields.get("RunTime") or (sacct_job["elapsed"] if sacct_job else "")
+    time_limit = sc_fields.get("TimeLimit") or (sacct_job["time_limit"] if sacct_job else "")
+    submit_time = sc_fields.get("SubmitTime", "")
+    start_time = sc_fields.get("StartTime") or (sacct_job["start"] if sacct_job else "")
+    end_time = sc_fields.get("EndTime") or (sacct_job["end"] if sacct_job else "")
+    for ts_name, ts_val in (("submit", submit_time), ("start", start_time), ("end", end_time)):
+        if ts_val.lower() in {"unknown", "none", "n/a"}:
+            if ts_name == "submit":
+                submit_time = ""
+            elif ts_name == "start":
+                start_time = ""
+            else:
+                end_time = ""
+
+    sc_tres = sc_fields.get("TRES") or sc_fields.get("AllocTRES") or sc_fields.get("ReqTRES") or ""
+    gpus = (
+        sacct_job["gpus"]
+        if (sacct_job and sacct_job["gpus"] > 0)
+        else (_gpu_count_from_tres(sc_tres) or gpu_request(sc_fields.get("TresPerNode", "")))
+    )
+    cpus = to_int(sc_fields.get("NumCPUs"), 0) or (sacct_job["cpus"] if sacct_job else _cpu_count_from_tres(sc_tres))
+    nodes_cnt = to_int(sc_fields.get("NumNodes"), 0) or (sacct_job["nodes"] if sacct_job else 1)
+    tres_mem_mb = _mem_mb_from_tres(sc_tres)
+    alloc_mem_gb = (
+        sacct_job["alloc_mem_gb"]
+        if (sacct_job and sacct_job["alloc_mem_gb"] > 0)
+        else (round(tres_mem_mb / 1024.0, 2) if tres_mem_mb > 0 else 0.0)
+    )
+
+    out_meta = _parse_kv_lines(sections.get("stdout_meta", []))
+    err_meta = _parse_kv_lines(sections.get("stderr_meta", []))
+    out_path = out_meta.get("PATH") or expand_slurm_path_pattern(
+        sc_fields.get("StdOut") or sacct_ext_out,
+        job_id=job_id,
+        user=owner,
+        job_name=name,
+        node=node,
+    )
+    err_path = err_meta.get("PATH") or expand_slurm_path_pattern(
+        sc_fields.get("StdErr") or sacct_ext_err,
+        job_id=job_id,
+        user=owner,
+        job_name=name,
+        node=node,
+    )
+
+    out_raw = "\n".join(sections.get("stdout", []))
+    out_size = to_int(out_meta.get("SIZE"), 0)
+    out_norm = normalize_terminal_log(out_raw, max_lines=max_lines)
+
+    err_merged = err_meta.get("MERGED") == "yes" or (bool(out_path) and (not err_path or err_path == out_path))
+    err_raw = "" if err_merged else "\n".join(sections.get("stderr", []))
+    err_size = to_int(err_meta.get("SIZE"), 0)
+    err_norm = normalize_terminal_log(err_raw, max_lines=max_lines) if not err_merged else {
+        "text": "",
+        "lines": 0,
+        "total_lines": 0,
+        "truncated_lines": False,
+    }
+
+    return {
+        "ok": True,
+        "job": {
+            "id": job_id,
+            "name": name,
+            "owner": owner,
+            "account": account,
+            "partition": partition,
+            "qos": qos,
+            "state": state,
+            "reason": reason,
+            "exit_code": exit_code,
+            "elapsed": elapsed,
+            "time_limit": time_limit,
+            "submit_time": submit_time,
+            "start_time": start_time,
+            "end_time": end_time,
+            "node": node,
+            "nodes": nodes_cnt,
+            "gpus": gpus,
+            "cpus": cpus,
+            "alloc_mem_gb": alloc_mem_gb,
+            "node_alloc_mem_gb": sacct_job["node_alloc_mem_gb"] if sacct_job else alloc_mem_gb,
+            "max_rss_gb": sacct_job["max_rss_gb"] if sacct_job else None,
+            "mem_efficiency_pct": sacct_job["mem_efficiency_pct"] if sacct_job else None,
+            "cpu_efficiency_pct": sacct_job["cpu_efficiency_pct"] if sacct_job else None,
+            "time_efficiency_pct": sacct_job["time_efficiency_pct"] if sacct_job else None,
+            "gpu_hours": sacct_job["gpu_hours"] if sacct_job else 0.0,
+            "diagnosis": sacct_job["diagnosis"] if sacct_job else ("active" if state in _ACTIVE_JOB_STATES else "healthy"),
+            "work_dir": work_dir,
+            "command": command,
+            "source": "scontrol+sacct" if (sc_fields and sacct_job) else ("scontrol" if sc_fields else "sacct"),
+        },
+        "stdout": {
+            "path": out_path,
+            "exists": out_meta.get("EXISTS") == "yes",
+            "size_bytes": out_size,
+            "updated_at": out_meta.get("MTIME", ""),
+            "truncated": out_size > max_bytes or out_norm["truncated_lines"],
+            "lines": out_norm["lines"],
+            "total_lines": out_norm["total_lines"],
+            "text": out_norm["text"],
+        },
+        "stderr": {
+            "path": err_path,
+            "merged": err_merged,
+            "exists": False if err_merged else (err_meta.get("EXISTS") == "yes"),
+            "size_bytes": 0 if err_merged else err_size,
+            "updated_at": "" if err_merged else err_meta.get("MTIME", ""),
+            "truncated": False if err_merged else (err_size > max_bytes or err_norm["truncated_lines"]),
+            "lines": err_norm["lines"],
+            "total_lines": err_norm["total_lines"],
+            "text": err_norm["text"],
+        },
+    }

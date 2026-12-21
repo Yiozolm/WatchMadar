@@ -17,6 +17,9 @@
  "post_wrong_type": 415,
  "reconnected_equals_first": true,
  "settings_file_after_refresh": {
+  "notify_gpu_idle_min": 0,
+  "notify_jobs": true,
+  "notify_quota": true,
   "project_scan_dirs": [],
   "refresh_ms": 30000,
   "ssh_host": "madar",
@@ -25,6 +28,9 @@
   "ssh_user": ""
  },
  "settings_initial": {
+  "notify_gpu_idle_min": 0,
+  "notify_jobs": true,
+  "notify_quota": true,
   "project_scan_dirs": [],
   "refresh_ms": 60000,
   "ssh_config": "",
@@ -35,6 +41,9 @@
  },
  "settings_save_failhost": {
   "result": {
+   "notify_gpu_idle_min": 0,
+   "notify_jobs": true,
+   "notify_quota": true,
    "project_scan_dirs": [],
    "refresh_ms": 30000,
    "save_error": "",
@@ -49,6 +58,9 @@
  },
  "settings_save_invalid": {
   "result": {
+   "notify_gpu_idle_min": 0,
+   "notify_jobs": true,
+   "notify_quota": true,
    "project_scan_dirs": [],
    "refresh_ms": 30000,
    "save_error": "",
@@ -63,6 +75,9 @@
  },
  "settings_save_refresh": {
   "result": {
+   "notify_gpu_idle_min": 0,
+   "notify_jobs": true,
+   "notify_quota": true,
    "project_scan_dirs": [],
    "refresh_ms": 30000,
    "saved": true,
