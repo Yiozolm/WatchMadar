@@ -39,6 +39,10 @@
         <header class="topbar">
           <div class="breadcrumbs"><span>Workspace</span><b>/</b><strong id="pageTitle">总览</strong></div>
           <div class="top-actions">
+            <div class="update-pill" id="updateBadge" hidden>
+              <button type="button" class="update-pill-link" id="updateBadgeBtn" title="点击前往 GitHub Releases 下载新版">↑ <span id="updateBadgeText">新版可用</span></button>
+              <button type="button" class="update-pill-close" id="updateDismissBtn" aria-label="Dismiss">×</button>
+            </div>
             <div class="refresh-state" id="topRefreshState"><i></i><span data-i18n="top.liveMonitor">实时监控</span><small id="lastUpdated">未连接</small></div>
             <button class="icon-button lang-button" id="langButton" type="button" title="Switch Language / 切换语言" aria-label="Switch Language / 切换语言"><span class="lang-opt active" data-lang-opt="zh">中</span><span class="lang-sep">/</span><span class="lang-opt" data-lang-opt="en">EN</span></button>
             <button class="icon-button" id="refreshButton" title="立即刷新" aria-label="立即刷新" data-i18n-title="top.refreshNow" data-i18n-aria="top.refreshNow">↻</button>
@@ -440,6 +444,16 @@
             </article>
           </section>
 
+          <div class="jobs-mode-bar">
+            <div class="segmented jobs-mode-tabs" id="jobsModeTabs">
+              <button type="button" class="selected" data-jobs-mode="live" data-i18n="jobs.tabLive">实时任务队列</button>
+              <button type="button" data-jobs-mode="history" data-i18n="jobs.tabHistory">近期历史与效率复盘 (sacct)</button>
+              <button type="button" data-jobs-mode="builder" data-i18n="jobs.tabBuilder">⚡ 防搁浅提交命令生成</button>
+            </div>
+            <span class="small-muted" id="jobsModeHint" data-i18n="jobs.modeHintLive">点击「我的任务」行可查看详细配置与实时训练日志尾部</span>
+          </div>
+
+          <div id="jobsLivePane">
           <article class="panel node-cards-panel group-members-panel" id="groupMembersPanel">
             <div class="panel-head">
               <div>
@@ -498,6 +512,179 @@
               <button class="text-button" data-view="overview" data-i18n-html="common.backToOverview"><span>←</span> 返回总览首页</button>
             </div>
           </article>
+          </div>
+
+          <div id="jobsHistoryPane" hidden>
+            <article class="panel history-panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">SLURM ACCOUNTING / SACCT POST-MORTEM &amp; EFFICIENCY</p>
+                  <h2><span data-i18n="hist.panelTitle">个人历史作业死因与资源效率复盘</span> <small class="filter-tag" id="histUserTag"></small></h2>
+                </div>
+                <div class="panel-tools">
+                  <select id="historyDaysSelect" class="compact-select" aria-label="History window">
+                    <option value="3" data-i18n="hist.days3">近 3 天</option>
+                    <option value="7" selected data-i18n="hist.days7">近 7 天</option>
+                    <option value="14" data-i18n="hist.days14">近 14 天</option>
+                    <option value="30" data-i18n="hist.days30">近 30 天</option>
+                  </select>
+                  <input type="search" id="historySearchInput" class="search-input" placeholder="搜索任务名 / ID / 账户 / 节点…" data-i18n-placeholder="hist.searchPlaceholder" />
+                  <div class="segmented" id="historyFilter">
+                    <button type="button" class="selected" data-hist-filter="all" data-i18n="hist.filterAll">全部</button>
+                    <button type="button" data-hist-filter="failed" data-i18n="hist.filterFailed">异常/OOM/超时</button>
+                    <button type="button" data-hist-filter="inefficient" data-i18n="hist.filterIneff">资源冗余</button>
+                    <button type="button" data-hist-filter="completed" data-i18n="hist.filterDone">正常完成</button>
+                  </div>
+                  <button type="button" class="btn-chip" id="refreshHistoryBtn" data-i18n="hist.refreshBtn">↻ 刷新历史</button>
+                </div>
+              </div>
+
+              <div class="history-kpi-grid">
+                <div class="mini-kpi green">
+                  <span class="mini-kpi-label" data-i18n="hist.kpiTotal">已结束作业 / GPU 算力</span>
+                  <strong id="histKpiTotal">—</strong>
+                  <small id="histKpiGpuHours">— GPU·h</small>
+                </div>
+                <div class="mini-kpi orange">
+                  <span class="mini-kpi-label" data-i18n="hist.kpiFailed">异常退出 (OOM / 超时 / 报错)</span>
+                  <strong id="histKpiFailed">—</strong>
+                  <small id="histKpiFailedSub">—</small>
+                </div>
+                <div class="mini-kpi purple">
+                  <span class="mini-kpi-label" data-i18n="hist.kpiMemEff">平均内存利用率 (MaxRSS)</span>
+                  <strong id="histKpiMemEff">—</strong>
+                  <small id="histKpiMemSub" data-i18n="hist.kpiMemHint">完成作业峰值 / 申请内存</small>
+                </div>
+                <div class="mini-kpi blue">
+                  <span class="mini-kpi-label" data-i18n="hist.kpiCpuEff">平均 CPU 利用率</span>
+                  <strong id="histKpiCpuEff">—</strong>
+                  <small data-i18n="hist.kpiCpuHint">TotalCPU / (核数 × 时长)</small>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th data-i18n="hist.thJob">任务 / 结束时间</th>
+                      <th data-i18n="hist.thAcctNode">账户 / 分区 / 节点</th>
+                      <th data-i18n="hist.thAlloc">申请配置</th>
+                      <th data-i18n="hist.thMem">内存峰值效率 (MaxRSS)</th>
+                      <th data-i18n="hist.thCpu">CPU 效率</th>
+                      <th data-i18n="hist.thElapsed">运行时长 / 时限</th>
+                      <th data-i18n="hist.thDiag">状态与诊断</th>
+                    </tr>
+                  </thead>
+                  <tbody id="historyTable"></tbody>
+                </table>
+              </div>
+              <div class="panel-foot">
+                <span data-i18n-html="hist.footNote">数据来自只读 <code>sacct</code> · 缩减冗余内存/CPU 可避免被搁浅节点卡住并提升 Backfill 插空率</span>
+                <span><span data-i18n="jobs.showingPrefix">显示</span> <b id="histShownCount">0</b> / <b id="histTotalCount">0</b> <span data-i18n="jobs.showingSuffix">个任务</span></span>
+              </div>
+            </article>
+          </div>
+
+          <div id="jobsBuilderPane" hidden>
+            <article class="panel builder-panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">ANTI-STRANDING / SMART SLURM COMMAND BUILDER</p>
+                  <h2 data-i18n="cmd.panelTitle">防搁浅 sbatch / srun 提交参数生成器</h2>
+                </div>
+                <div class="panel-tools">
+                  <div class="segmented" id="cmdFormatSwitch">
+                    <button type="button" class="selected" data-cmd-fmt="sbatch_script" data-i18n="cmd.fmtScript">#SBATCH 脚本头</button>
+                    <button type="button" data-cmd-fmt="sbatch_cli" data-i18n="cmd.fmtCli">sbatch 单行命令</button>
+                    <button type="button" data-cmd-fmt="srun_pty" data-i18n="cmd.fmtSrun">srun 交互式终端</button>
+                  </div>
+                  <button type="button" class="btn-chip" id="cmdAutoFitBtn" data-i18n="cmd.autoFitBtn">⚡ 重新按空闲空位配比</button>
+                </div>
+              </div>
+
+              <div class="builder-layout">
+                <div class="builder-controls">
+                  <div class="builder-grid-2">
+                    <label class="field">
+                      <span data-i18n="cmd.lblGpus">申请 GPU 数量</span>
+                      <select id="cmdGpusSelect">
+                        <option value="1">1 × H200 GPU</option>
+                        <option value="2">2 × H200 GPUs</option>
+                        <option value="4">4 × H200 GPUs</option>
+                        <option value="8">8 × H200 GPUs (整机)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblNode">目标节点空位适配</span>
+                      <select id="cmdNodeSelect"></select>
+                    </label>
+                  </div>
+
+                  <div class="builder-grid-3">
+                    <label class="field">
+                      <span data-i18n="cmd.lblAccount">Slurm 账户 (--account)</span>
+                      <select id="cmdAccountSelect"></select>
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblPartition">分区 (--partition)</span>
+                      <select id="cmdPartitionSelect">
+                        <option value="gpu">gpu (常规训练 ≤72h)</option>
+                        <option value="interactive">interactive (交互调试)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblQos">服务档位 (--qos)</span>
+                      <select id="cmdQosSelect">
+                        <option value="normal">normal</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="builder-grid-3">
+                    <label class="field">
+                      <span data-i18n="cmd.lblCpus">CPU 核数 (--cpus-per-task)</span>
+                      <input type="number" id="cmdCpuInput" min="1" max="64" step="1" value="8" />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblMem">总内存 GiB (--mem)</span>
+                      <input type="number" id="cmdMemInput" min="4" max="1900" step="4" value="128" />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblTime">墙钟时限 (--time)</span>
+                      <select id="cmdTimeSelect">
+                        <option value="02:00:00" data-i18n="cmd.time2h">02:00:00 (短时极速插空)</option>
+                        <option value="08:00:00" data-i18n="cmd.time8h">08:00:00 (8 小时)</option>
+                        <option value="12:00:00" data-i18n="cmd.time12h">12:00:00 (12 小时)</option>
+                        <option value="1-00:00:00" selected data-i18n="cmd.time24h">1-00:00:00 (24 小时)</option>
+                        <option value="2-00:00:00" data-i18n="cmd.time48h">2-00:00:00 (48 小时)</option>
+                        <option value="3-00:00:00" data-i18n="cmd.time72h">3-00:00:00 (72 小时上限)</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="builder-grid-2">
+                    <label class="field">
+                      <span data-i18n="cmd.lblJobName">任务名称 (--job-name)</span>
+                      <input type="text" id="cmdJobNameInput" value="train_exp" placeholder="train_exp" />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="cmd.lblCommand">启动命令 / 脚本路径</span>
+                      <input type="text" id="cmdScriptInput" value="python train.py" placeholder="python train.py 或 run.slurm" />
+                    </label>
+                  </div>
+                </div>
+
+                <div class="builder-preview">
+                  <div class="builder-fit-banner" id="cmdFitBanner"></div>
+                  <div class="builder-code-head">
+                    <span class="small-muted" id="cmdPreviewMeta">生成参数预览</span>
+                    <button type="button" class="btn-primary btn-copy-cmd" id="copyCmdBtn" data-i18n="cmd.copyBtn">复制命令</button>
+                  </div>
+                  <pre class="builder-code-pre" id="cmdOutputPre"></pre>
+                </div>
+              </div>
+            </article>
+          </div>
         </div>
 
         <!-- ==================== VIEW 5: PRIORITY (调度优先级规则与实时透视) ==================== -->
@@ -646,6 +833,9 @@
                     <small id="simOvertakeSub">按 +5.95 分/小时差值推算</small>
                   </div>
                 </div>
+                <div class="sim-builder-jump">
+                  <button type="button" class="btn-chip" id="gotoBuilderFromSimBtn" data-i18n="prio.gotoBuilderBtn">⚡ 按所选账户与当前节点空位生成提交命令 →</button>
+                </div>
               </div>
             </article>
           </section>
@@ -787,7 +977,46 @@
                     <span data-i18n="set.sshTimeout">SSH 超时时间（秒）</span>
                     <input type="number" id="settingSshTimeout" min="2" max="60" step="1" value="20" />
                   </label>
+                  <label class="field">
+                    <span data-i18n="set.notifyGpuMin">空闲 GPU 蹲卡提醒阈值</span>
+                    <select id="settingNotifyGpuMin">
+                      <option value="0" selected data-i18n="set.gpuAlertOff">关闭蹲卡提醒（默认）</option>
+                      <option value="1" data-i18n="set.gpuAlert1">出现 ≥ 1 张非搁浅可用卡时提醒</option>
+                      <option value="2" data-i18n="set.gpuAlert2">出现 ≥ 2 张非搁浅可用卡时提醒</option>
+                      <option value="4" data-i18n="set.gpuAlert4">出现 ≥ 4 张非搁浅可用卡时提醒</option>
+                      <option value="8" data-i18n="set.gpuAlert8">出现 ≥ 8 张非搁浅可用卡（整机）时提醒</option>
+                    </select>
+                  </label>
                 </div>
+
+                <div class="settings-divider">
+                  <span class="eyebrow" data-i18n="set.notifySectionEyebrow">NOTIFICATIONS &amp; VERSION UPDATES</span>
+                </div>
+                <div class="notify-checks-row">
+                  <label class="check-card">
+                    <input type="checkbox" id="settingNotifyJobs" checked />
+                    <div>
+                      <strong data-i18n="set.notifyJobsTitle">我的任务上机与结束提醒（含死因）</strong>
+                      <small data-i18n="set.notifyJobsDesc">排队任务开始运行，或结束/异常退出（自动查询 sacct 识别 OOM、超时、报错码）时推送本机通知</small>
+                    </div>
+                  </label>
+                  <label class="check-card">
+                    <input type="checkbox" id="settingNotifyQuota" checked />
+                    <div>
+                      <strong data-i18n="set.notifyQuotaTitle">存储空间配额超限告警</strong>
+                      <small data-i18n="set.notifyQuotaDesc">个人主目录 ($HOME) 或关联项目 (/dpc) 使用率达到 90% 或超出软配额时提醒</small>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="settings-version-bar">
+                  <span id="settingsVersionNote" data-i18n="set.versionChecking">当前版本 — · 自动检测 GitHub Releases 更新（桌面版可在托盘菜单切换开机静默自启）</span>
+                  <div class="settings-version-actions">
+                    <button type="button" class="btn-chip" id="testNotifyButton" data-i18n="set.testNotifyBtn">🔔 发送测试通知</button>
+                    <button type="button" class="btn-chip" id="checkUpdateButton" data-i18n="set.checkUpdateBtn">↑ 检查新版本</button>
+                  </div>
+                </div>
+
                 <div class="settings-status" id="settingsDiag">正在读取采集配置…</div>
                 <div class="settings-status settings-test" id="settingsTestResult" role="status" hidden></div>
                 <div class="settings-actions">
@@ -805,7 +1034,50 @@
           <span>Data refresh interval <b id="footerRefreshLabel">60s</b> · <a href="/api/metrics" target="_blank">API endpoint</a></span>
         </footer>
       </main>
+
+      <div class="drawer-backdrop" id="jobInspectBackdrop" hidden></div>
+      <aside class="inspect-drawer" id="jobInspectDrawer" aria-hidden="true" hidden>
+        <div class="inspect-head">
+          <div class="inspect-title-wrap">
+            <p class="eyebrow">PERSONAL JOB INSPECTOR / READ-ONLY LOG STREAM</p>
+            <div class="inspect-title-row">
+              <h2 id="inspectJobTitle">Job —</h2>
+              <span class="status-pill" id="inspectStatePill">—</span>
+            </div>
+          </div>
+          <div class="inspect-actions">
+            <label class="inspect-auto-toggle" id="inspectAutoWrap" hidden>
+              <input type="checkbox" id="inspectAutoFollow" checked />
+              <span data-i18n="insp.autoFollow">10s 自动追更</span>
+            </label>
+            <button type="button" class="btn-chip" id="inspectRefreshBtn" data-i18n="insp.refreshBtn">↻ 刷新</button>
+            <button type="button" class="btn-chip" id="inspectCopyLogBtn" data-i18n="insp.copyLogBtn">复制日志</button>
+            <button type="button" class="icon-button" id="inspectCloseBtn" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div class="inspect-body">
+          <div class="inspect-meta-grid" id="inspectMetaGrid"></div>
+          <div class="inspect-paths-box" id="inspectPathsBox"></div>
+          <div class="inspect-log-section">
+            <div class="inspect-log-toolbar">
+              <div class="segmented" id="inspectStreamTabs">
+                <button type="button" class="selected" data-log-stream="stdout">StdOut</button>
+                <button type="button" data-log-stream="stderr">StdErr</button>
+              </div>
+              <div class="inspect-log-tools">
+                <span class="small-muted" id="inspectLogMeta">—</span>
+                <select id="inspectLinesSelect" class="compact-select" aria-label="Log tail lines">
+                  <option value="150" data-i18n="insp.lines150">末尾 150 行</option>
+                  <option value="250" selected data-i18n="insp.lines250">末尾 250 行</option>
+                  <option value="500" data-i18n="insp.lines500">末尾 500 行</option>
+                </select>
+              </div>
+            </div>
+            <pre class="log-viewer-pre" id="inspectLogPre"></pre>
+          </div>
+        </div>
+      </aside>
     </div>
-    <script src="app.js?v=16"></script>
+    <script src="app.js?v=18"></script>
   </body>
 </html>

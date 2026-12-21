@@ -31,6 +31,31 @@ const state = {
   renderedGen: {},
   lastFetchAt: 0,
   expandedProjects: new Set(),
+  jobsMode: "live",
+  historyDays: 7,
+  historyFilter: "all",
+  historySearch: "",
+  historyLoading: false,
+  historyData: null,
+  historyError: "",
+  cmdFormat: "sbatch_script",
+  cmdCpuManual: false,
+  cmdMemManual: false,
+  cmdInitialized: false,
+  inspectJobId: "",
+  inspectLoading: false,
+  inspectData: null,
+  inspectError: "",
+  inspectStream: "stdout",
+  inspectLines: 250,
+  inspectAutoFollow: true,
+  inspectTimer: null,
+  desktopShellActive: false,
+  lastEventSeq: null,
+  appVersion: "",
+  releasesUrl: "https://github.com/Yiozolm/WatchMadar/releases",
+  releasesApi: "https://api.github.com/repos/Yiozolm/WatchMadar/releases/latest",
+  latestRelease: null,
 };
 
 // .app-shell is scaled with CSS zoom on large screens. Chromium applies zoom to
@@ -191,6 +216,67 @@ const I18N_EN = {
   "jobs.thStatus": "Status",
   "jobs.showingPrefix": "Showing",
   "jobs.showingSuffix": "jobs",
+  "jobs.tabLive": "Live Queue",
+  "jobs.tabHistory": "History & Efficiency (sacct)",
+  "jobs.tabBuilder": "⚡ Smart Submit Builder",
+  "jobs.modeHintLive": "Click any of your own jobs to inspect detailed config and live log tail",
+
+  "hist.panelTitle": "Personal Job Post-Mortem & Resource Efficiency",
+  "hist.days3": "Last 3 Days",
+  "hist.days7": "Last 7 Days",
+  "hist.days14": "Last 14 Days",
+  "hist.days30": "Last 30 Days",
+  "hist.searchPlaceholder": "Search job / ID / account / node…",
+  "hist.filterAll": "All",
+  "hist.filterFailed": "Failed / OOM / Timeout",
+  "hist.filterIneff": "Over-Provisioned",
+  "hist.filterDone": "Completed",
+  "hist.refreshBtn": "↻ Refresh History",
+  "hist.kpiTotal": "Finished Jobs / GPU Hours",
+  "hist.kpiFailed": "Abnormal Exits (OOM / Timeout / Fail)",
+  "hist.kpiMemEff": "Avg RAM Efficiency (MaxRSS)",
+  "hist.kpiMemHint": "Peak RSS / Allocated RAM",
+  "hist.kpiCpuEff": "Avg CPU Efficiency",
+  "hist.kpiCpuHint": "TotalCPU / (Cores × Walltime)",
+  "hist.thJob": "Job / End Time",
+  "hist.thAcctNode": "Account / Part / Node",
+  "hist.thAlloc": "Allocated",
+  "hist.thMem": "Peak RAM Efficiency (MaxRSS)",
+  "hist.thCpu": "CPU Efficiency",
+  "hist.thElapsed": "Elapsed / Limit",
+  "hist.thDiag": "Status & Diagnosis",
+  "hist.footNote": "From read-only <code>sacct</code> · Right-sizing redundant RAM/CPU avoids stranded nodes and improves Backfill scheduling",
+
+  "cmd.panelTitle": "Anti-Stranding sbatch / srun Command Builder",
+  "cmd.fmtScript": "#SBATCH Header",
+  "cmd.fmtCli": "sbatch One-Liner",
+  "cmd.fmtSrun": "srun Interactive",
+  "cmd.autoFitBtn": "⚡ Auto-Fit Idle Slot",
+  "cmd.lblGpus": "Requested GPUs",
+  "cmd.lblNode": "Target Node Slot Fit",
+  "cmd.lblAccount": "Slurm Account (--account)",
+  "cmd.lblPartition": "Partition (--partition)",
+  "cmd.lblQos": "QoS Tier (--qos)",
+  "cmd.lblCpus": "CPU Cores (--cpus-per-task)",
+  "cmd.lblMem": "Total RAM GiB (--mem)",
+  "cmd.lblTime": "Walltime Limit (--time)",
+  "cmd.time2h": "02:00:00 (Fast Backfill)",
+  "cmd.time8h": "08:00:00 (8 Hours)",
+  "cmd.time12h": "12:00:00 (12 Hours)",
+  "cmd.time24h": "1-00:00:00 (24 Hours)",
+  "cmd.time48h": "2-00:00:00 (48 Hours)",
+  "cmd.time72h": "3-00:00:00 (72h Max)",
+  "cmd.lblJobName": "Job Name (--job-name)",
+  "cmd.lblCommand": "Command / Script Path",
+  "cmd.copyBtn": "Copy Command",
+
+  "prio.gotoBuilderBtn": "⚡ Build Submit Command with Selected Account & Idle Slots →",
+  "insp.autoFollow": "10s Auto-Follow",
+  "insp.refreshBtn": "↻ Refresh",
+  "insp.copyLogBtn": "Copy Log",
+  "insp.lines150": "Last 150 lines",
+  "insp.lines250": "Last 250 lines",
+  "insp.lines500": "Last 500 lines",
 
   "prio.cardMine": "My Current Job Priority",
   "prio.cardRank": "My Eligible Queue Rank",
@@ -280,6 +366,20 @@ const I18N_EN = {
   "set.sshPort": "SSH Port (Optional)",
   "set.sshPortPlaceholder": "Default 22 or ~/.ssh/config",
   "set.sshTimeout": "SSH Timeout (seconds)",
+  "set.notifyGpuMin": "Idle GPU Alert Threshold",
+  "set.gpuAlertOff": "Disabled (default)",
+  "set.gpuAlert1": "Alert when ≥ 1 non-stranded GPU is free",
+  "set.gpuAlert2": "Alert when ≥ 2 non-stranded GPUs are free",
+  "set.gpuAlert4": "Alert when ≥ 4 non-stranded GPUs are free",
+  "set.gpuAlert8": "Alert when ≥ 8 non-stranded GPUs (full node) are free",
+  "set.notifySectionEyebrow": "NOTIFICATIONS & VERSION UPDATES",
+  "set.notifyJobsTitle": "My Job Start & Exit Notifications (with Post-Mortem)",
+  "set.notifyJobsDesc": "Send a local notification when your queued job starts or exits (automatically checks sacct for OOM, Timeout, or ExitCode)",
+  "set.notifyQuotaTitle": "Storage Quota Threshold Warnings",
+  "set.notifyQuotaDesc": "Alert when your $HOME or /dpc project quota reaches 90% or exceeds soft quota",
+  "set.versionChecking": "Current version — · Checks GitHub Releases automatically (toggle Launch at Login from desktop tray menu)",
+  "set.testNotifyBtn": "🔔 Test Notification",
+  "set.checkUpdateBtn": "↑ Check for Updates",
   "set.testBtn": "Test Connection",
   "set.forceRefreshBtn": "Force Refresh Now",
   "set.saveBtn": "Save & Apply Settings",
@@ -1328,15 +1428,26 @@ function renderGpusPage() {
       const strandedTip = isEn()
         ? `${stranded} idle GPU(s) constrained by ${shortKindEn} (free CPU: ${cpuFree} cores, free RAM: ${Math.round(memFree)} GiB).`
         : `${stranded} 张空闲卡受限于${shortKindZh}（剩余 CPU ${cpuFree} 核，剩余内存 ${Math.round(memFree)} GiB）。`;
+      const nodeFreeGpus = node.mode === "normal" ? Math.max((Number(node.total) || 0) - (Number(node.allocated) || 0), 0) : 0;
+      const canFitNode = nodeFreeGpus > 0 && cpuFree >= 1 && (memTotal === 0 || memFree >= 4);
+      const fitBtnHtml = canFitNode
+        ? `<button type="button" class="node-fit-btn" data-fit-node="${escapeHtml(node.name)}" title="${escapeHtml(
+            isEn()
+              ? `Generate sbatch/srun command tailored to ${node.name}'s free CPU/RAM`
+              : `按 ${node.name} 当前剩余 CPU/内存一键生成可立即上机的提交参数`
+          )}">${isEn() ? "⚡ Fit" : "⚡ 配参"}</button>`
+        : "";
       const rightNodeHint = stranded
-        ? `<span class="node-stranded" title="${escapeHtml(strandedTip)}">${
+        ? `<span style="display:inline-flex;align-items:center;gap:5px"><span class="node-stranded" title="${escapeHtml(strandedTip)}">${
             isEn() ? `⚠ ${stranded} short of ${shortKindEn}` : `⚠ ${stranded} 张缺${shortKindZh}`
-          }</span>`
-        : node.allocated >= node.total && nodeNextFree
-          ? `<span class="small-muted" title="${escapeHtml(
-              t("该节点运行中作业的最早剩余时限上限", "Shortest remaining walltime among jobs on this node")
-            )}">${isEn() ? `≤ ${nodeNextFree}` : `最早 ≤ ${nodeNextFree}`}</span>`
-          : "";
+          }</span>${fitBtnHtml}</span>`
+        : canFitNode
+          ? fitBtnHtml
+          : node.allocated >= node.total && nodeNextFree
+            ? `<span class="small-muted" title="${escapeHtml(
+                t("该节点运行中作业的最早剩余时限上限", "Shortest remaining walltime among jobs on this node")
+              )}">${isEn() ? `≤ ${nodeNextFree}` : `最早 ≤ ${nodeNextFree}`}</span>`
+            : "";
       return `<div class="node-detail-card ${selectedCls}" data-select-node="${escapeHtml(node.name)}">
         <div class="node-mini-top">
           <div class="node-mini-name"><span>${escapeHtml(node.name)}</span><span class="node-mini-model">${escapeHtml(node.model)}</span></div>
@@ -1555,7 +1666,7 @@ function renderProjectScanEntry(projItem, dirPath, scan) {
   }
 
   const toggleBtn = subdirs.length > 0
-    ? `<button class="btn-chip btn-chip-sm project-detail-toggle" type="button" data-toggle-project="${escapeHtml(dirPath)}">${
+    ? `<button class="btn-chip btn-chip-sm" type="button" data-toggle-project="${escapeHtml(dirPath)}">${
         isExpanded
           ? t("收起 ▴", "Hide ▴")
           : isEn()
@@ -2076,14 +2187,21 @@ function renderJobRowHtml(job, sshUser = "") {
             : `${taskCount} 个数组子任务 × 每任务 ${rawCpus} 核 (共 ${rawCpus * taskCount} 核)`
         )}">${rawCpus}<small style="color:var(--muted)">×${taskCount}</small></span>`
       : `${rawCpus}`;
+  const canInspect = isMine && /^\d+(?:_\d+)?$/.test(String(job.id || ""));
+  const rowCls = canInspect ? `class="job-inspect-trigger" data-inspect-job="${escapeHtml(job.id)}"` : "";
+  const inspectBtn = canInspect
+    ? `<button type="button" class="inspect-inline-btn" data-inspect-job="${escapeHtml(job.id)}" title="${escapeHtml(
+        t("查看任务配置详情与实时 stdout/stderr 日志尾部", "Inspect job configuration and live stdout/stderr tail")
+      )}">${t("日志", "Logs")}</button>`
+    : "";
   const rowStyle = isMine
     ? `style="background:rgba(56,214,161,.04)"`
     : isTeammate
       ? `style="background:rgba(95,169,255,.04)"`
       : "";
 
-  return `<tr ${rowStyle}>
-    <td>${escapeHtml(job.name)}<span class="job-id">${escapeHtml(job.id)}</span></td>
+  return `<tr ${rowCls} ${rowStyle}>
+    <td>${escapeHtml(job.name)}<span class="job-id">${escapeHtml(job.id)}${inspectBtn}</span></td>
     <td class="owner"><span class="owner-link" data-select-member="${escapeHtml(job.owner)}" title="${escapeHtml(ownerTitle)}">${escapeHtml(job.owner)}</span>${acctHtml}${relationHtml}</td>
     <td>${escapeHtml(job.partition)}</td>
     <td>${nodeCell}</td>
@@ -2242,6 +2360,796 @@ function renderJobsPage() {
   }
 
   renderJobsTableOnly();
+  syncJobsModePanes();
+  if (state.jobsMode === "history") {
+    renderHistoryPane();
+  } else if (state.jobsMode === "builder") {
+    syncBuilderOptions();
+    renderCommandBuilder();
+  }
+}
+
+function setJobsMode(mode) {
+  const next = ["live", "history", "builder"].includes(mode) ? mode : "live";
+  state.jobsMode = next;
+  syncJobsModePanes();
+  if (next === "history") {
+    if (!state.historyData && !state.historyLoading) {
+      fetchJobHistory(false);
+    } else {
+      renderHistoryPane();
+    }
+  } else if (next === "builder") {
+    syncBuilderOptions(!state.cmdInitialized);
+    state.cmdInitialized = true;
+    renderCommandBuilder();
+  }
+}
+
+function syncJobsModePanes() {
+  $$("#jobsModeTabs button").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.jobsMode === state.jobsMode);
+  });
+  if ($("#jobsLivePane")) $("#jobsLivePane").hidden = state.jobsMode !== "live";
+  if ($("#jobsHistoryPane")) $("#jobsHistoryPane").hidden = state.jobsMode !== "history";
+  if ($("#jobsBuilderPane")) $("#jobsBuilderPane").hidden = state.jobsMode !== "builder";
+  const hint = $("#jobsModeHint");
+  if (hint) {
+    hint.textContent =
+      state.jobsMode === "history"
+        ? t("点击任意历史作业可查看峰值内存/CPU 详情与保留的日志文件末尾", "Click any finished job to inspect peak RSS/CPU details and saved log tail")
+        : state.jobsMode === "builder"
+          ? t("自动结合当前节点剩余 CPU/内存与最高 FairShare 账户生成立即可调度的命令", "Automatically fits idle node CPU/RAM headroom with your highest-FairShare account")
+          : t("点击「我的任务」行可查看详细配置与实时训练日志尾部", "Click any of your own jobs to inspect detailed config and live log tail");
+  }
+}
+
+function diagnosisMeta(job) {
+  const diag = job.diagnosis || "healthy";
+  const exit = job.exit_code && job.exit_code !== "0:0" ? ` (${job.exit_code})` : "";
+  const map = {
+    oom: {
+      cls: "danger",
+      label: t("OOM 内存溢出", "OOM Killed"),
+      tip: t("作业实际内存超出申请上限被 cgroup 终止；下次请提高 --mem 或减小主机内存缓存", "Exceeded allocated RAM and killed by cgroup; raise --mem or reduce host RAM usage"),
+    },
+    timeout: {
+      cls: "pending",
+      label: t("达到时限 TIMEOUT", "Walltime Timeout"),
+      tip: t("运行时间触达 --time 上限被终止；请开启断点续训或适当调长 --time", "Reached --time walltime limit; resume from checkpoint or request longer --time"),
+    },
+    node_fail: {
+      cls: "danger",
+      label: t("节点故障 NODE_FAIL", "Node Failure"),
+      tip: t("计算节点硬件或系统异常导致中断，直接重交即可", "Compute node hardware/system failure; safe to resubmit"),
+    },
+    failed: {
+      cls: "danger",
+      label: `${t("异常退出", "Failed")}${exit}`,
+      tip: t("进程返回非零退出码，点击查看日志末尾 Traceback", "Process exited with non-zero code; click to inspect log traceback"),
+    },
+    cancelled: {
+      cls: "muted",
+      label: t("已取消 CANCELLED", "Cancelled"),
+      tip: job.state_raw || "CANCELLED",
+    },
+    preempted: {
+      cls: "pending",
+      label: t("被抢占 PREEMPTED", "Preempted"),
+      tip: "PREEMPTED",
+    },
+    over_mem: {
+      cls: "info",
+      label: t("完成 · 内存冗余", "Done · Excess RAM"),
+      tip: t("实际峰值 MaxRSS 不足申请内存的 25%；适当调低 --mem 可防节点内存搁浅并更快排上", "Peak MaxRSS was under 25% of allocated RAM; requesting less --mem avoids RAM-stranded nodes"),
+    },
+    over_cpu: {
+      cls: "info",
+      label: t("完成 · CPU 冗余", "Done · Excess CPU"),
+      tip: t("平均 CPU 利用率低于 20%；适当减少 --cpus-per-task 可更容易塞进缺核节点", "Average CPU utilization under 20%; fewer --cpus-per-task fits CPU-constrained nodes faster"),
+    },
+    active: {
+      cls: "",
+      label: job.state || "RUNNING",
+      tip: job.state || "RUNNING",
+    },
+    healthy: {
+      cls: "",
+      label: t("正常完成", "Completed"),
+      tip: "COMPLETED (0:0)",
+    },
+  };
+  return map[diag] || map.healthy;
+}
+
+function formatShortTimestamp(ts) {
+  const raw = String(ts || "").trim();
+  if (!raw) return "—";
+  const m = /^(\d{4})-(\d{2}-\d{2})T(\d{2}:\d{2})/.exec(raw);
+  return m ? `${m[2]} ${m[3]}` : raw;
+}
+
+async function fetchJobHistory(force = false) {
+  if (state.historyLoading && !force) return;
+  state.historyLoading = true;
+  state.historyError = "";
+  const refreshBtn = $("#refreshHistoryBtn");
+  if (refreshBtn) refreshBtn.disabled = true;
+  renderHistoryPane();
+  try {
+    const url = `/api/jobs/history?days=${encodeURIComponent(state.historyDays)}&force=${force ? "1" : "0"}&_=${Date.now()}`;
+    const resp = await fetch(url, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.ok) {
+      state.historyError = data.error || t("读取历史记录失败", "Failed to load job history");
+    } else {
+      state.historyData = data;
+    }
+  } catch (err) {
+    console.error(err);
+    state.historyError = err.message || t("无法读取历史作业", "Could not fetch job history");
+  } finally {
+    state.historyLoading = false;
+    if (refreshBtn) refreshBtn.disabled = false;
+    if (state.activeView === "jobs" && state.jobsMode === "history") {
+      renderHistoryPane();
+    }
+  }
+}
+
+function renderEffBarHtml(pct, labelLeft, labelRight, lowIsWaste = false) {
+  if (pct === null || pct === undefined || !Number.isFinite(Number(pct))) {
+    return `<span style="color:var(--muted-2)">—</span>`;
+  }
+  const val = Math.max(0, Math.min(Number(pct), 100));
+  const color =
+    val >= 95
+      ? "var(--danger)"
+      : lowIsWaste && val < 25
+        ? "var(--orange)"
+        : val >= 50
+          ? "var(--green)"
+          : "var(--blue)";
+  return `<div class="eff-cell">
+    <div class="eff-cell-top"><strong>${escapeHtml(labelLeft)}</strong><small>${escapeHtml(labelRight)}</small></div>
+    <div class="eff-track"><span style="width:${Math.max(val, val > 0 ? 3 : 0).toFixed(1)}%;background:${color}"></span></div>
+  </div>`;
+}
+
+function renderHistoryPane() {
+  const isLive = Boolean(state.data?.cluster?.connected && state.data?.cluster?.data_source === "ssh");
+  if (!isLive) {
+    $("#histUserTag").textContent = "";
+    $("#histKpiTotal").textContent = "—";
+    $("#histKpiGpuHours").textContent = t("未连接", "Disconnected");
+    $("#histKpiFailed").textContent = "—";
+    $("#histKpiFailedSub").textContent = "—";
+    $("#histKpiMemEff").textContent = "—";
+    $("#histKpiCpuEff").textContent = "—";
+    $("#histShownCount").textContent = "0";
+    $("#histTotalCount").textContent = "0";
+    $("#historyTable").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("未连接服务器，暂无历史作业数据", "Disconnected from server. No historical job data available.")}</td></tr>`;
+    return;
+  }
+
+  if (state.historyLoading && !state.historyData) {
+    $("#historyTable").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px 8px;">${t("正在通过 sacct 查询近期作业历史…", "Querying recent job history via sacct…")}</td></tr>`;
+    return;
+  }
+
+  if (state.historyError && !state.historyData) {
+    $("#historyTable").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--danger);padding:24px 8px;">${escapeHtml(state.historyError)}</td></tr>`;
+    return;
+  }
+
+  const payload = state.historyData;
+  if (!payload) {
+    fetchJobHistory(false);
+    return;
+  }
+
+  const summary = payload.summary || {};
+  const user = payload.user || state.data?.storage?.user || "";
+  $("#histUserTag").textContent = user
+    ? isEn()
+      ? `· ${user} · Last ${payload.days}d`
+      : `· ${user} · 近 ${payload.days} 天`
+    : "";
+  $("#histKpiTotal").textContent = isEn()
+    ? `${summary.total_jobs ?? 0} (${summary.completed_jobs ?? 0} ok)`
+    : `${summary.total_jobs ?? 0} 个 (${summary.completed_jobs ?? 0} 完成)`;
+  $("#histKpiGpuHours").textContent = isEn()
+    ? `${summary.total_gpu_hours ?? 0} GPU-hrs consumed`
+    : `累计消耗 ${summary.total_gpu_hours ?? 0} GPU·时`;
+  $("#histKpiFailed").textContent = `${summary.failed_jobs ?? 0}`;
+  $("#histKpiFailedSub").textContent = isEn()
+    ? `${summary.oom_jobs ?? 0} OOM · ${summary.timeout_jobs ?? 0} Timeout · ${summary.failed_gpu_hours ?? 0} GPU-h lost`
+    : `OOM ${summary.oom_jobs ?? 0} · 超时 ${summary.timeout_jobs ?? 0} · 损耗 ${summary.failed_gpu_hours ?? 0} GPU·时`;
+  $("#histKpiMemEff").textContent =
+    summary.avg_mem_efficiency_pct != null ? `${summary.avg_mem_efficiency_pct}%` : "—";
+  $("#histKpiMemSub").textContent = isEn()
+    ? `${summary.inefficient_jobs ?? 0} job(s) with >75% idle RAM/CPU`
+    : `${summary.inefficient_jobs ?? 0} 个完成作业存在明显内存/CPU 冗余`;
+  $("#histKpiCpuEff").textContent =
+    summary.avg_cpu_efficiency_pct != null ? `${summary.avg_cpu_efficiency_pct}%` : "—";
+
+  renderHistoryTableOnly();
+}
+
+function renderHistoryTableOnly() {
+  const jobs = state.historyData?.jobs || [];
+  const kw = state.historySearch.trim().toLowerCase();
+  const filtered = jobs.filter((j) => {
+    if (state.historyFilter === "failed" && !["oom", "timeout", "node_fail", "failed"].includes(j.diagnosis)) return false;
+    if (state.historyFilter === "inefficient" && !["over_mem", "over_cpu"].includes(j.diagnosis)) return false;
+    if (state.historyFilter === "completed" && j.state !== "COMPLETED") return false;
+    if (kw) {
+      const hay = `${j.id} ${j.name} ${j.account} ${j.partition} ${j.node} ${j.state} ${j.diagnosis}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  $("#histShownCount").textContent = filtered.length;
+  $("#histTotalCount").textContent = jobs.length;
+
+  if (!filtered.length) {
+    $("#historyTable").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("该时间窗口或筛选条件下暂无已结束的个人作业", "No finished personal jobs match the selected window or filter")}</td></tr>`;
+    return;
+  }
+
+  $("#historyTable").innerHTML = filtered
+    .map((j) => {
+      const diag = diagnosisMeta(j);
+      const targetNode = firstNodeFromList(j.node);
+      const nodeHtml = j.node
+        ? targetNode
+          ? `<span class="owner-link" data-jump-node="${escapeHtml(targetNode)}">${escapeHtml(j.node)}</span>`
+          : escapeHtml(j.node)
+        : `<span style="color:var(--muted-2)">—</span>`;
+      const allocMemLabel = j.node_alloc_mem_gb
+        ? `${Math.round(j.node_alloc_mem_gb)}G${j.nodes > 1 ? `/node` : ""}`
+        : j.req_mem || "—";
+      const allocSpec = `${j.gpus} GPU · ${j.cpus} CPU · ${allocMemLabel}`;
+      const memCell =
+        j.max_rss_gb != null && j.node_alloc_mem_gb > 0
+          ? renderEffBarHtml(
+              j.mem_efficiency_pct,
+              `${j.mem_efficiency_pct}%`,
+              `${j.max_rss_gb.toFixed(1)} / ${Math.round(j.node_alloc_mem_gb)}G`,
+              j.state === "COMPLETED" && j.elapsed_seconds >= 300
+            )
+          : `<span style="color:var(--muted-2)">—</span>`;
+      const cpuCell =
+        j.cpu_efficiency_pct != null
+          ? renderEffBarHtml(
+              j.cpu_efficiency_pct,
+              `${j.cpu_efficiency_pct}%`,
+              `${j.cpus}c`,
+              j.state === "COMPLETED" && j.elapsed_seconds >= 300
+            )
+          : `<span style="color:var(--muted-2)">—</span>`;
+      const timeHtml = j.time_limit
+        ? `${escapeHtml(j.elapsed)} / <span style="color:var(--muted-2)">${escapeHtml(j.time_limit)}</span><span class="job-id">${j.gpu_hours} GPU·h</span>`
+        : `${escapeHtml(j.elapsed)}<span class="job-id">${j.gpu_hours} GPU·h</span>`;
+      const endLabel = formatShortTimestamp(j.end || j.start);
+      const inspectBtn = `<button type="button" class="inspect-inline-btn" data-inspect-job="${escapeHtml(j.id)}">${t("详情/日志", "Inspect")}</button>`;
+      return `<tr class="job-inspect-trigger" data-inspect-job="${escapeHtml(j.id)}">
+        <td>${escapeHtml(j.name)}<span class="job-id">#${escapeHtml(j.id)} · ${escapeHtml(endLabel)}${inspectBtn}</span></td>
+        <td><span class="acct-tag" style="margin-left:0">${escapeHtml(j.account || "—")}</span> · ${escapeHtml(j.partition)} · ${nodeHtml}</td>
+        <td>${escapeHtml(allocSpec)}</td>
+        <td>${memCell}</td>
+        <td>${cpuCell}</td>
+        <td>${timeHtml}</td>
+        <td><span class="status-pill ${diag.cls}" title="${escapeHtml(diag.tip)}">${escapeHtml(diag.label)}</span></td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function getSchedulableNodes() {
+  return getNodesList().filter((n) => n.mode === "normal");
+}
+
+function syncBuilderOptions(resetFit = false) {
+  const nodeSelect = $("#cmdNodeSelect");
+  const acctSelect = $("#cmdAccountSelect");
+  const partSelect = $("#cmdPartitionSelect");
+  const qosSelect = $("#cmdQosSelect");
+  if (!nodeSelect || !acctSelect || !partSelect || !qosSelect) return;
+
+  const prevNode = nodeSelect.value || "auto";
+  const onlineNodes = getSchedulableNodes();
+  const nodeOpts = [
+    `<option value="auto">${escapeHtml(
+      t("自动最优适配（优先空闲且不缺核/内存节点）", "Auto Best-Fit (prefer idle non-stranded node)")
+    )}</option>`,
+  ];
+  for (const n of onlineNodes) {
+    const freeGpus = Math.max((Number(n.total) || 0) - (Number(n.allocated) || 0), 0);
+    if (freeGpus <= 0) continue;
+    const cpuFree = Number(n.cpu_free) || 0;
+    const memFree = Math.round(Number(n.mem_free_gb) || 0);
+    const tag = n.stranded_gpus > 0 ? (isEn() ? " [constrained]" : " [受限可收缩适配]") : "";
+    const label = isEn()
+      ? `${n.name} (${freeGpus} free GPU · ${cpuFree}c / ${memFree}G free)${tag}`
+      : `${n.name} (空 ${freeGpus} 卡 · 剩 ${cpuFree}核 / ${memFree}G)${tag}`;
+    nodeOpts.push(`<option value="${escapeHtml(n.name)}">${escapeHtml(label)}</option>`);
+  }
+  nodeSelect.innerHTML = nodeOpts.join("");
+  nodeSelect.value = [...nodeSelect.options].some((o) => o.value === prevNode) ? prevNode : "auto";
+
+  const prio = state.data?.priority || {};
+  const usableAccts = (prio.user_accounts || []).filter((a) => a.can_submit !== false);
+  const bestAcct = prio.summary?.my_best_account || usableAccts[0]?.account || "";
+  const prevAcct = acctSelect.value || bestAcct;
+  if (usableAccts.length) {
+    acctSelect.innerHTML = usableAccts
+      .map((a) => {
+        const rec = a.account === bestAcct && usableAccts.length > 1 ? (isEn() ? " ★ Best" : " ★ 推荐最高优") : "";
+        return `<option value="${escapeHtml(a.account)}">${escapeHtml(`${a.account} (${a.base_priority} pts · FS ${a.fairshare_points})${rec}`)}</option>`;
+      })
+      .join("");
+    acctSelect.value = [...acctSelect.options].some((o) => o.value === prevAcct) ? prevAcct : bestAcct;
+  } else {
+    const fallbackAcct = prio.summary?.my_current_account || "kuex0095";
+    acctSelect.innerHTML = `<option value="${escapeHtml(fallbackAcct)}">${escapeHtml(fallbackAcct)}</option>`;
+  }
+
+  const availQos = (prio.qos || []).filter((q) => q.available);
+  const prevQos = qosSelect.value || "normal";
+  if (availQos.length) {
+    qosSelect.innerHTML = availQos
+      .map((q) => {
+        const full =
+          (q.max_jobs_per_user != null && q.my_running >= q.max_jobs_per_user) ||
+          (q.max_submit_per_user != null && q.my_submitted >= q.max_submit_per_user);
+        const suffix = full ? (isEn() ? " (At Limit)" : " (已满上限)") : q.max_wall ? ` (≤${formatWallLimit(q.max_wall)})` : "";
+        return `<option value="${escapeHtml(q.name)}">${escapeHtml(`${q.name}${suffix}`)}</option>`;
+      })
+      .join("");
+    qosSelect.value = [...qosSelect.options].some((o) => o.value === prevQos) ? prevQos : availQos[0].name;
+  }
+
+  if (resetFit || (!state.cmdCpuManual && !state.cmdMemManual)) {
+    autoFitBuilderSpecs(false);
+  }
+}
+
+function findBestCandidateNode(reqGpus, chosenNodeName) {
+  const nodes = getSchedulableNodes();
+  if (chosenNodeName && chosenNodeName !== "auto") {
+    return nodes.find((n) => n.name === chosenNodeName) || null;
+  }
+  const candidates = nodes
+    .map((n) => {
+      const freeGpus = Math.max((Number(n.total) || 0) - (Number(n.allocated) || 0), 0);
+      return { node: n, freeGpus, cpuFree: Number(n.cpu_free) || 0, memFree: Number(n.mem_free_gb) || 0 };
+    })
+    .filter((c) => c.freeGpus >= reqGpus && c.cpuFree >= 1 && (c.node.mem_total_gb === 0 || c.memFree >= 4));
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const aStdCpu = reqGpus * (a.node.cpus_per_gpu || 8);
+    const bStdCpu = reqGpus * (b.node.cpus_per_gpu || 8);
+    const aFull = a.cpuFree >= aStdCpu && a.memFree >= reqGpus * 64 ? 1 : 0;
+    const bFull = b.cpuFree >= bStdCpu && b.memFree >= reqGpus * 64 ? 1 : 0;
+    if (aFull !== bFull) return bFull - aFull;
+    return b.cpuFree - a.cpuFree || b.memFree - a.memFree;
+  });
+  return candidates[0].node;
+}
+
+function autoFitBuilderSpecs(resetManualFlags = true) {
+  if (resetManualFlags) {
+    state.cmdCpuManual = false;
+    state.cmdMemManual = false;
+  }
+  const reqGpus = Math.max(1, Number($("#cmdGpusSelect")?.value) || 1);
+  const chosenNode = $("#cmdNodeSelect")?.value || "auto";
+  const fitNode = findBestCandidateNode(reqGpus, chosenNode);
+  const sampleNode = fitNode || getSchedulableNodes()[0];
+  const cpusPerGpu = Number(sampleNode?.cpus_per_gpu) || 8;
+  const stdCpus = reqGpus * cpusPerGpu;
+  const perGpuMemStd = sampleNode?.mem_total_gb && sampleNode?.total
+    ? Math.min(Math.floor((sampleNode.mem_total_gb / sampleNode.total) * 0.85), 160)
+    : 128;
+  const stdMem = Math.max(16, reqGpus * perGpuMemStd);
+
+  let targetCpus = stdCpus;
+  let targetMem = stdMem;
+  if (fitNode) {
+    const freeGpus = Math.max((Number(fitNode.total) || 0) - (Number(fitNode.allocated) || 0), 0);
+    if (freeGpus >= reqGpus) {
+      const cpuCap = Math.max(1, Number(fitNode.cpu_free) || stdCpus);
+      const memCap = fitNode.mem_total_gb
+        ? Math.max(4, Math.floor((Number(fitNode.mem_free_gb) || stdMem) * 0.92))
+        : stdMem;
+      targetCpus = Math.min(stdCpus, cpuCap);
+      targetMem = Math.min(stdMem, memCap);
+    }
+  }
+  if (!state.cmdCpuManual && $("#cmdCpuInput")) $("#cmdCpuInput").value = String(targetCpus);
+  if (!state.cmdMemManual && $("#cmdMemInput")) $("#cmdMemInput").value = String(targetMem);
+}
+
+function renderCommandBuilder() {
+  const pre = $("#cmdOutputPre");
+  const banner = $("#cmdFitBanner");
+  const meta = $("#cmdPreviewMeta");
+  if (!pre || !banner) return;
+
+  if (!state.cmdCpuManual || !state.cmdMemManual) {
+    autoFitBuilderSpecs(false);
+  }
+
+  const reqGpus = Math.max(1, Number($("#cmdGpusSelect")?.value) || 1);
+  const chosenNode = $("#cmdNodeSelect")?.value || "auto";
+  const account = $("#cmdAccountSelect")?.value || "kuex0095";
+  const partition = $("#cmdPartitionSelect")?.value || "gpu";
+  const qos = $("#cmdQosSelect")?.value || "normal";
+  const cpus = Math.max(1, Number($("#cmdCpuInput")?.value) || reqGpus * 8);
+  const memGb = Math.max(4, Number($("#cmdMemInput")?.value) || reqGpus * 64);
+  const walltime = $("#cmdTimeSelect")?.value || "1-00:00:00";
+  const jobName = ($("#cmdJobNameInput")?.value || "train_exp").trim() || "train_exp";
+  const rawCmd = ($("#cmdScriptInput")?.value || "python train.py").trim() || "python train.py";
+
+  const fitNode = findBestCandidateNode(reqGpus, chosenNode);
+  const sampleModel = (fitNode?.model || getSchedulableNodes()[0]?.model || "").toLowerCase();
+  const gresToken = sampleModel.includes("h200")
+    ? `gpu:h200:${reqGpus}`
+    : sampleModel.includes("h100")
+      ? `gpu:h100:${reqGpus}`
+      : sampleModel.includes("a100")
+        ? `gpu:a100:${reqGpus}`
+        : `gpu:${reqGpus}`;
+
+  const prioData = state.data?.priority || {};
+  const acctObj = (prioData.user_accounts || []).find((a) => a.account === account);
+  const estPrio = acctObj?.base_priority || prioData.summary?.my_best_base_priority || 0;
+  const eligibleAhead = (prioData.queue_groups || []).filter((g) => g.eligible && !g.is_mine && g.priority > estPrio);
+  const aheadGpus = eligibleAhead.reduce((s, g) => s + (g.total_gpus || 0), 0);
+
+  let warnBanner = false;
+  let bannerHtml = "";
+  if (fitNode) {
+    const freeGpus = Math.max((Number(fitNode.total) || 0) - (Number(fitNode.allocated) || 0), 0);
+    const cpuFree = Number(fitNode.cpu_free) || 0;
+    const memFree = Math.round(Number(fitNode.mem_free_gb) || 0);
+    const stdCpu = reqGpus * (fitNode.cpus_per_gpu || 8);
+    const exceedsNode = freeGpus < reqGpus || cpus > cpuFree || (fitNode.mem_total_gb > 0 && memGb > memFree);
+    if (exceedsNode) {
+      warnBanner = true;
+      bannerHtml = isEn()
+        ? `<strong>⚠ Exceeds ${escapeHtml(fitNode.name)} headroom:</strong> Node currently has ${freeGpus} free GPU, ${cpuFree} CPU, ${memFree}G RAM. Click "Auto-Fit Idle Slot" to shrink specs for immediate start.`
+        : `<strong>⚠ 超出节点 ${escapeHtml(fitNode.name)} 当前余量：</strong>该节点当前空闲 ${freeGpus} 卡、${cpuFree} 核、${memFree}G 内存；点击右上角「重新按空闲空位配比」可收敛至秒上机规格。`;
+    } else if (cpuFree < stdCpu || fitNode.stranded_gpus > 0) {
+      bannerHtml = isEn()
+        ? `<strong>⚡ Anti-Stranding Fit (${escapeHtml(fitNode.name)}):</strong> Node has ${freeGpus} idle GPU(s) constrained to ${cpuFree} free cores / ${memFree}G RAM. Shrinking to <b>${cpus}c + ${memGb}G</b> bypasses CPU/RAM stranding!`
+        : `<strong>⚡ 防搁浅精准塞入 (${escapeHtml(fitNode.name)})：</strong>该节点虽空 ${freeGpus} 卡但仅剩 ${cpuFree} 核 / ${memFree}G 内存（按常规 ${stdCpu} 核提交会排队）；当前 <b>${cpus} 核 + ${memGb}G</b> 可直接绕过搁浅上机！`;
+    } else {
+      bannerHtml = isEn()
+        ? `<strong>✓ Immediate Slot Ready (${escapeHtml(fitNode.name)}):</strong> ${freeGpus} free GPU(s), ${cpuFree} cores, ${memFree}G RAM available · Account <b>${escapeHtml(account)}</b> starts at <b>${estPrio || "—"} pts</b> (${aheadGpus} higher-prio GPUs ahead).`
+        : `<strong>✓ 当前有充足空位 (${escapeHtml(fitNode.name)})：</strong>节点空闲 ${freeGpus} 卡 / ${cpuFree} 核 / ${memFree}G 内存 · 账户 <b>${escapeHtml(account)}</b> 初始优先级 <b>${estPrio || "—"} 分</b>（前序竞争 ${aheadGpus} 卡）。`;
+    }
+  } else {
+    warnBanner = true;
+    const eta = formatRemainingShort(state.data?.cluster?.next_gpu_free_seconds);
+    bannerHtml = isEn()
+      ? `<strong>⏳ Cluster Full for ${reqGpus} GPU(s):</strong> No single online node currently has ${reqGpus} free GPUs${eta ? ` (earliest release ≤ ${eta})` : ""}. Using account <b>${escapeHtml(account)}</b> (${estPrio || "—"} pts) + shorter <code>--time</code> maximizes Backfill priority.`
+      : `<strong>⏳ 当前无单节点凑齐 ${reqGpus} 张空闲卡：</strong>${eta ? `运行中任务最早预计 ≤ ${eta} 释放 · ` : ""}已选用高优账户 <b>${escapeHtml(account)}</b> (${estPrio || "—"} 分) 与标准防搁浅配比，调短 <code>--time</code> 有助于触发 Backfill 插空。`;
+  }
+  banner.className = `builder-fit-banner${warnBanner ? " warn" : ""}`;
+  banner.innerHTML = bannerHtml;
+
+  const pinNode = chosenNode !== "auto" ? chosenNode : "";
+  let cmdText = "";
+  if (state.cmdFormat === "sbatch_script") {
+    const lines = [
+      "#!/bin/bash",
+      `#SBATCH --job-name=${jobName}`,
+      `#SBATCH --account=${account}`,
+      `#SBATCH --partition=${partition}`,
+      `#SBATCH --qos=${qos}`,
+      "#SBATCH --nodes=1",
+      `#SBATCH --gres=${gresToken}`,
+      `#SBATCH --cpus-per-task=${cpus}`,
+      `#SBATCH --mem=${memGb}G`,
+      `#SBATCH --time=${walltime}`,
+    ];
+    if (pinNode) lines.push(`#SBATCH --nodelist=${pinNode}`);
+    lines.push("#SBATCH --output=slurm-%j.out", "", rawCmd);
+    cmdText = lines.join("\n");
+  } else if (state.cmdFormat === "sbatch_cli") {
+    const isScriptFile = /\.(?:sh|slurm|sbatch)(?:\s|$)/i.test(rawCmd) && !rawCmd.includes(" ");
+    const nodeFlag = pinNode ? ` --nodelist=${pinNode}` : "";
+    const tailArg = isScriptFile ? rawCmd : `--wrap=${JSON.stringify(rawCmd)}`;
+    cmdText = `sbatch -J ${jobName} -A ${account} -p ${partition} -q ${qos} -N 1 --gres=${gresToken} -c ${cpus} --mem=${memGb}G -t ${walltime}${nodeFlag} ${tailArg}`;
+  } else {
+    const srunPart = partition === "gpu" ? "interactive" : partition;
+    const nodeFlag = pinNode ? ` --nodelist=${pinNode}` : "";
+    const execCmd = rawCmd === "python train.py" ? "bash" : rawCmd;
+    cmdText = `srun --pty -J ${jobName} -A ${account} -p ${srunPart} -q ${qos} -N 1 --gres=${gresToken} -c ${cpus} --mem=${memGb}G -t ${walltime}${nodeFlag} ${execCmd}`;
+  }
+
+  pre.textContent = cmdText;
+  if (meta) {
+    meta.textContent = isEn()
+      ? `${reqGpus} GPU · ${cpus} CPU · ${memGb}G RAM · ${account}`
+      : `${reqGpus} 卡 · ${cpus} 核 · ${memGb}G 内存 · 账户 ${account}`;
+  }
+}
+
+function openBuilderWithPreset({ node = "auto", account = "" } = {}) {
+  state.jobsMode = "builder";
+  setView("jobs");
+  syncJobsModePanes();
+  syncBuilderOptions(true);
+  if (node && $("#cmdNodeSelect")) {
+    const nodeObj = getSchedulableNodes().find((n) => n.name === node);
+    const freeGpus = nodeObj ? Math.max((Number(nodeObj.total) || 0) - (Number(nodeObj.allocated) || 0), 0) : 0;
+    if (freeGpus > 0 && $("#cmdGpusSelect")) {
+      const bestGpuOpt = [1, 2, 4, 8].filter((n) => n <= freeGpus).pop() || 1;
+      $("#cmdGpusSelect").value = String(Math.min(Number($("#cmdGpusSelect").value) || 1, bestGpuOpt));
+    }
+    if ([...$("#cmdNodeSelect").options].some((o) => o.value === node)) {
+      $("#cmdNodeSelect").value = node;
+    }
+  }
+  if (account && $("#cmdAccountSelect") && [...$("#cmdAccountSelect").options].some((o) => o.value === account)) {
+    $("#cmdAccountSelect").value = account;
+  }
+  autoFitBuilderSpecs(true);
+  state.cmdInitialized = true;
+  renderCommandBuilder();
+}
+
+async function copyTextToClipboard(text, okMsg) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToastMessage(okMsg);
+  } catch (_) {
+    showToastMessage(t("复制失败，请手动选中复制", "Clipboard copy failed; please select and copy manually"), true);
+  }
+}
+
+function openJobInspector(jobId) {
+  if (!jobId) return;
+  state.inspectJobId = String(jobId);
+  state.inspectStream = "stdout";
+  state.inspectData = null;
+  state.inspectError = "";
+  const backdrop = $("#jobInspectBackdrop");
+  const drawer = $("#jobInspectDrawer");
+  if (backdrop) backdrop.hidden = false;
+  if (drawer) {
+    drawer.hidden = false;
+    drawer.setAttribute("aria-hidden", "false");
+  }
+  fetchJobInspect(true);
+}
+
+function closeJobInspector() {
+  state.inspectJobId = "";
+  clearInterval(state.inspectTimer);
+  state.inspectTimer = null;
+  const backdrop = $("#jobInspectBackdrop");
+  const drawer = $("#jobInspectDrawer");
+  if (backdrop) backdrop.hidden = true;
+  if (drawer) {
+    drawer.hidden = true;
+    drawer.setAttribute("aria-hidden", "true");
+  }
+}
+
+function syncInspectorAutoTimer() {
+  clearInterval(state.inspectTimer);
+  state.inspectTimer = null;
+  const isRunning = state.inspectData?.job?.state === "RUNNING";
+  const wrap = $("#inspectAutoWrap");
+  if (wrap) wrap.hidden = !isRunning;
+  if (isRunning && state.inspectAutoFollow && state.inspectJobId) {
+    state.inspectTimer = setInterval(() => {
+      if (!document.hidden && state.inspectJobId) fetchJobInspect(false);
+    }, 10000);
+  }
+}
+
+async function fetchJobInspect(scrollToBottom = false) {
+  const jobId = state.inspectJobId;
+  if (!jobId) return;
+  state.inspectLoading = true;
+  const refreshBtn = $("#inspectRefreshBtn");
+  if (refreshBtn) refreshBtn.disabled = true;
+  if (!state.inspectData) renderJobInspector(false);
+  try {
+    const resp = await fetch(
+      `/api/jobs/inspect?id=${encodeURIComponent(jobId)}&lines=${encodeURIComponent(state.inspectLines)}&_=${Date.now()}`,
+      { cache: "no-store" }
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (state.inspectJobId !== jobId) return;
+    if (!data.ok) {
+      state.inspectError =
+        data.error_kind === "forbidden"
+          ? t("安全限制：仅允许查看当前登录用户本人的作业详情与日志", "Security policy: only your own jobs can be inspected")
+          : data.error || t("未找到该作业记录", "Job record not found");
+      state.inspectData = null;
+    } else {
+      state.inspectData = data;
+      state.inspectError = "";
+    }
+  } catch (err) {
+    if (state.inspectJobId !== jobId) return;
+    state.inspectError = err.message || t("获取作业详情失败", "Failed to inspect job");
+  } finally {
+    if (state.inspectJobId === jobId) {
+      state.inspectLoading = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+      renderJobInspector(scrollToBottom);
+      syncInspectorAutoTimer();
+    }
+  }
+}
+
+function formatByteSize(bytes) {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderJobInspector(scrollToBottom = false) {
+  const titleEl = $("#inspectJobTitle");
+  const pillEl = $("#inspectStatePill");
+  const metaGrid = $("#inspectMetaGrid");
+  const pathsBox = $("#inspectPathsBox");
+  const logPre = $("#inspectLogPre");
+  const logMeta = $("#inspectLogMeta");
+  if (!titleEl || !metaGrid || !logPre) return;
+
+  if (state.inspectLoading && !state.inspectData) {
+    titleEl.textContent = `Job #${state.inspectJobId}`;
+    pillEl.textContent = t("读取中…", "Loading…");
+    pillEl.className = "status-pill pending";
+    metaGrid.innerHTML = "";
+    pathsBox.innerHTML = `<div class="small-muted">${t("正在通过 SSH 获取作业配置与日志末尾…", "Fetching job metadata and log tail over SSH…")}</div>`;
+    logPre.textContent = t("正在加载日志…", "Loading log output…");
+    return;
+  }
+
+  if (state.inspectError || !state.inspectData) {
+    titleEl.textContent = `Job #${state.inspectJobId}`;
+    pillEl.textContent = t("无法读取", "Unavailable");
+    pillEl.className = "status-pill danger";
+    metaGrid.innerHTML = "";
+    pathsBox.innerHTML = "";
+    logPre.textContent = state.inspectError || t("无数据", "No data");
+    return;
+  }
+
+  const { job, stdout, stderr } = state.inspectData;
+  const diag = diagnosisMeta(job);
+  titleEl.textContent = `${job.name || "Job"} · #${job.id}`;
+  pillEl.textContent = job.state === "RUNNING" || job.state === "PENDING" ? job.state : diag.label;
+  pillEl.className = `status-pill ${job.state === "PENDING" ? "pending" : diag.cls}`;
+
+  const memSummary =
+    job.max_rss_gb != null && job.node_alloc_mem_gb > 0
+      ? `${job.max_rss_gb.toFixed(1)} / ${Math.round(job.node_alloc_mem_gb)} GiB (${job.mem_efficiency_pct}%)`
+      : job.alloc_mem_gb
+        ? `${Math.round(job.alloc_mem_gb)} GiB (${t("运行中暂未汇总峰值", "Peak RSS pending")})`
+        : "—";
+  const cpuSummary =
+    job.cpu_efficiency_pct != null
+      ? `${job.cpus} ${t("核", "cores")} · ${t("效率", "Eff")} ${job.cpu_efficiency_pct}%`
+      : `${job.cpus || "—"} ${t("核", "cores")}`;
+  const timeSummary = job.time_limit ? `${job.elapsed || "0:00"} / ${job.time_limit}` : job.elapsed || "—";
+  const targetNode = firstNodeFromList(job.node);
+  const nodeHtml = job.node
+    ? targetNode
+      ? `<span class="owner-link" data-jump-node="${escapeHtml(targetNode)}">${escapeHtml(job.node)}</span>`
+      : escapeHtml(job.node)
+    : t("待分配", "Unassigned");
+
+  metaGrid.innerHTML = `
+    <div class="inspect-meta-card">
+      <span>${t("状态 / 退出码", "State / Exit Code")}</span>
+      <strong>${escapeHtml(job.state)} · Exit ${escapeHtml(job.exit_code || "0:0")}</strong>
+      <small>${escapeHtml(job.reason ? `Reason: ${job.reason}` : diag.tip)}</small>
+    </div>
+    <div class="inspect-meta-card">
+      <span>${t("节点 / 分区 / 账户", "Node / Partition / Account")}</span>
+      <strong>${nodeHtml} · ${escapeHtml(job.partition || "—")}</strong>
+      <small>Account: ${escapeHtml(job.account || "—")} · QoS: ${escapeHtml(job.qos || "normal")}</small>
+    </div>
+    <div class="inspect-meta-card">
+      <span>${t("算力与 CPU 效率", "Compute & CPU Efficiency")}</span>
+      <strong>${job.gpus} GPU · ${escapeHtml(cpuSummary)}</strong>
+      <small>${job.gpu_hours ? `${job.gpu_hours} GPU·h` : t("单节点/多节点分配", `Nodes: ${job.nodes || 1}`)}</small>
+    </div>
+    <div class="inspect-meta-card">
+      <span>${t("内存分配与峰值 (MaxRSS)", "Memory & Peak MaxRSS")}</span>
+      <strong>${escapeHtml(memSummary)}</strong>
+      <small>${job.nodes > 1 ? t(`跨 ${job.nodes} 节点 (单节点配额对比)`, `Across ${job.nodes} nodes (per-node RSS)`) : t("cgroup 实测内存水位", "cgroup measured host RAM")}</small>
+    </div>
+    <div class="inspect-meta-card">
+      <span>${t("运行时长 / 时限", "Elapsed / Walltime Limit")}</span>
+      <strong>${escapeHtml(timeSummary)}</strong>
+      <small>${job.start_time ? `Start: ${escapeHtml(formatShortTimestamp(job.start_time))}` : t("尚未启动", "Not started yet")}${job.end_time ? ` · End: ${escapeHtml(formatShortTimestamp(job.end_time))}` : ""}</small>
+    </div>
+    <div class="inspect-meta-card">
+      <span>${t("数据来源", "Metadata Source")}</span>
+      <strong>${escapeHtml(job.source || "slurm")}</strong>
+      <small>${state.inspectData.probe_ms ? `SSH ${state.inspectData.probe_ms} ms` : ""}</small>
+    </div>
+  `;
+
+  const pathRows = [];
+  if (job.work_dir) {
+    pathRows.push(`<div class="inspect-path-row"><b>WorkDir</b><code>${escapeHtml(job.work_dir)}</code></div>`);
+  }
+  if (job.command) {
+    pathRows.push(`<div class="inspect-path-row"><b>Command</b><code>${escapeHtml(job.command)}</code></div>`);
+  }
+  if (stdout?.path) {
+    pathRows.push(`<div class="inspect-path-row"><b>StdOut</b><code>${escapeHtml(stdout.path)}</code></div>`);
+  }
+  if (stderr?.path && !stderr?.merged) {
+    pathRows.push(`<div class="inspect-path-row"><b>StdErr</b><code>${escapeHtml(stderr.path)}</code></div>`);
+  }
+  pathsBox.innerHTML = pathRows.length
+    ? pathRows.join("")
+    : `<div class="small-muted">${t("未记录工作目录或脚本路径（作业已归档）", "WorkDir / Command no longer in scontrol cache")}</div>`;
+  pathsBox.hidden = false;
+
+  if (stderr?.merged && state.inspectStream === "stderr") {
+    state.inspectStream = "stdout";
+  }
+  $$("#inspectStreamTabs button").forEach((btn) => {
+    const stream = btn.dataset.logStream;
+    if (stream === "stderr") {
+      btn.disabled = Boolean(stderr?.merged);
+      btn.textContent = stderr?.merged ? t("StdErr (与 StdOut 合并)", "StdErr (Merged)") : "StdErr";
+    }
+    btn.classList.toggle("selected", stream === state.inspectStream);
+  });
+
+  const activeLog = state.inspectStream === "stderr" ? stderr : stdout;
+  const wasNearBottom = logPre.scrollHeight - logPre.scrollTop - logPre.clientHeight < 60;
+
+  if (job.state === "PENDING") {
+    logMeta.textContent = t("排队等待中", "Pending in queue");
+    logPre.textContent = t("该任务尚在队列中等待资源分配，开始运行后将在此实时显示日志输出。", "This job is still pending in the queue. Log output will appear here once execution starts.");
+  } else if (!activeLog?.exists) {
+    logMeta.textContent = t("日志文件不存在或不可读", "Log file missing or unreadable");
+    logPre.textContent = activeLog?.path
+      ? isEn()
+        ? `Log file not found at:\n${activeLog.path}\n\n(It may have been moved, cleaned up, or redirected inside the script.)`
+        : `未在以下路径找到可读日志文件：\n${activeLog.path}\n\n（可能已被移动清理，或在脚本内部重定向到了其他位置。）`
+      : t("未能解析出该历史作业的日志文件路径。", "Could not resolve log file path for this archived job.");
+  } else {
+    const sizeStr = formatByteSize(activeLog.size_bytes);
+    const truncNote = activeLog.truncated ? t(" · 已截取末尾", " · tail truncated") : "";
+    logMeta.textContent = isEn()
+      ? `${activeLog.lines} lines · ${sizeStr}${truncNote}`
+      : `显示末尾 ${activeLog.lines} 行 · 文件总计 ${sizeStr}${truncNote}`;
+    logPre.textContent = activeLog.text || t("（日志文件当前为空）", "(Log file is currently empty)");
+    if (scrollToBottom || wasNearBottom) {
+      logPre.scrollTop = logPre.scrollHeight;
+    }
+  }
 }
 
 function renderJobsTableOnly() {
@@ -2854,10 +3762,15 @@ async function fetchMetrics(showToast = false, force = false) {
     const url = `/api/metrics?_=${Date.now()}${force ? "&force=1" : ""}`;
     const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (response.headers.get("X-Desktop-Shell") === "1") {
+      state.desktopShellActive = true;
+    }
+    const headerEventSeq = Number(response.headers.get("X-Latest-Event-Seq") || 0);
     state.data = await response.json();
     state.dataGen += 1;
     state.lastFetchAt = Date.now();
     render();
+    handleMetricsEventSeq(headerEventSeq);
     const isProjectScanning = Object.values(state.data.storage?.project?.user_scans || {}).some(
       (item) => Boolean(item && item.scanning)
     );
@@ -3021,6 +3934,13 @@ async function fetchSettings() {
     $("#settingSshUser").value = cfg.ssh_user || "";
     $("#settingSshPort").value = cfg.ssh_port || "";
     $("#settingSshTimeout").value = cfg.ssh_timeout || 20;
+    if ($("#settingNotifyJobs")) $("#settingNotifyJobs").checked = cfg.notify_jobs !== false;
+    if ($("#settingNotifyQuota")) $("#settingNotifyQuota").checked = cfg.notify_quota !== false;
+    const gpuMinSelect = $("#settingNotifyGpuMin");
+    const gpuMinVal = Number(cfg.notify_gpu_idle_min) || 0;
+    if (gpuMinSelect && [...gpuMinSelect.options].some((o) => Number(o.value) === gpuMinVal)) {
+      gpuMinSelect.value = String(gpuMinVal);
+    }
     // The refresh interval is saved by the server so it survives restarts.
     const refreshMs = Number(cfg.refresh_ms);
     const refreshSelect = $("#settingRefreshMs");
@@ -3112,7 +4032,26 @@ async function saveSettings(event) {
   event.preventDefault();
   const refreshMs = Number($("#settingRefreshMs").value);
   updateRefreshTimer(refreshMs);
-  const payload = { ...readSshForm(), refresh_ms: refreshMs };
+  const notifyJobs = $("#settingNotifyJobs") ? Boolean($("#settingNotifyJobs").checked) : true;
+  const notifyQuota = $("#settingNotifyQuota") ? Boolean($("#settingNotifyQuota").checked) : true;
+  const notifyGpuMin = Number($("#settingNotifyGpuMin")?.value || 0);
+  if (
+    !state.desktopShellActive &&
+    (notifyJobs || notifyQuota || notifyGpuMin > 0) &&
+    typeof Notification !== "undefined" &&
+    Notification.permission === "default"
+  ) {
+    try {
+      await Notification.requestPermission();
+    } catch (_) {}
+  }
+  const payload = {
+    ...readSshForm(),
+    refresh_ms: refreshMs,
+    notify_jobs: notifyJobs,
+    notify_gpu_idle_min: notifyGpuMin,
+    notify_quota: notifyQuota,
+  };
   try {
     const response = await fetch("/api/settings", {
       method: "POST",
@@ -3148,6 +4087,237 @@ function showToastMessage(message, isError = false) {
   toast.classList.add("show");
   clearTimeout(showToastMessage.timer);
   showToastMessage.timer = setTimeout(() => toast.classList.remove("show"), 2200);
+}
+
+function handleMetricsEventSeq(seq) {
+  if (!Number.isFinite(seq) || seq < 0) return;
+  if (state.lastEventSeq === null) {
+    state.lastEventSeq = seq;
+    return;
+  }
+  if (seq <= state.lastEventSeq) return;
+  const since = state.lastEventSeq;
+  state.lastEventSeq = seq;
+  pollPendingEvents(since);
+}
+
+async function pollPendingEvents(sinceSeq) {
+  try {
+    const resp = await fetch(`/api/events?since=${encodeURIComponent(sinceSeq)}&_=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!data.ok || !Array.isArray(data.events)) return;
+    if (Number.isFinite(Number(data.latest_seq))) {
+      state.lastEventSeq = Math.max(state.lastEventSeq || 0, Number(data.latest_seq));
+    }
+    for (const ev of data.events) {
+      const title = isEn() ? ev.title_en || ev.title_zh : ev.title_zh || ev.title_en;
+      const body = isEn() ? ev.body_en || ev.body_zh : ev.body_zh || ev.body_en;
+      if (ev.kind === "job_finished") {
+        state.historyData = null;
+      }
+      if (!state.desktopShellActive && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          new Notification(title, { body });
+        } catch (_) {}
+      }
+      showToastMessage(`${title} · ${body}`, ev.level === "error");
+    }
+  } catch (_) {}
+}
+
+async function sendTestNotification() {
+  const btn = $("#testNotifyButton");
+  if (btn) btn.disabled = true;
+  try {
+    if (state.desktopShellActive) {
+      const resp = await fetch("/api/events/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: state.lang }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const res = await resp.json();
+      if (res.desktop_dispatched) {
+        showToastMessage(t("已发送系统桌面通知", "Dispatched native desktop notification"));
+        return;
+      }
+    }
+    if (typeof Notification === "undefined") {
+      showToastMessage(t("当前浏览器环境不支持 Web Notification", "Web Notification API is not supported in this browser"), true);
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === "default") {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== "granted") {
+      showToastMessage(t("浏览器通知权限未开启，请在地址栏允许通知", "Browser notification permission denied; allow notifications in site settings"), true);
+      return;
+    }
+    new Notification(
+      t("Madar HPC 监控 · 测试通知", "Madar HPC Monitor · Test Alert"),
+      {
+        body: t(
+          "浏览器通知已就绪：任务状态变化、空卡蹲卡与配额超限将自动弹窗提醒。",
+          "Browser notifications are ready for job transitions, idle GPU alerts and quota warnings."
+        ),
+      }
+    );
+    showToastMessage(t("已发送浏览器系统通知", "Sent browser notification"));
+  } catch (err) {
+    console.error(err);
+    showToastMessage(t("发送测试通知失败", "Failed to send test notification"), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function parseSemverTuple(ver) {
+  const clean = String(ver || "").trim().replace(/^[vV]/, "").split(/[-+]/)[0];
+  const parts = clean.split(".");
+  if (!parts.length || !parts[0] || !parts.every((p) => /^\d+$/.test(p))) return null;
+  return [Number(parts[0] || 0), Number(parts[1] || 0), Number(parts[2] || 0)];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+const RELEASE_CACHE_KEY = "madar_release_cache_v1";
+const RELEASE_DISMISS_KEY = "madar_dismissed_release";
+const RELEASE_CACHE_TTL_MS = 6 * 3600 * 1000;
+
+function renderUpdateUi() {
+  const badge = $("#updateBadge");
+  const badgeText = $("#updateBadgeText");
+  const verNote = $("#settingsVersionNote");
+  const curVer = state.appVersion ? `v${state.appVersion.replace(/^[vV]/, "")}` : "—";
+  const latest = state.latestRelease;
+  const hasNewer = Boolean(latest?.tag && state.appVersion && compareSemver(latest.tag, state.appVersion) > 0);
+  const dismissedTag = readStorage(RELEASE_DISMISS_KEY) || "";
+
+  if (badge && badgeText) {
+    if (hasNewer && dismissedTag !== latest.tag) {
+      badge.hidden = false;
+      badgeText.textContent = isEn() ? `Update ${latest.tag}` : `${latest.tag} 新版可用`;
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  if (verNote) {
+    if (hasNewer) {
+      verNote.innerHTML = isEn()
+        ? `Current <b>${escapeHtml(curVer)}</b> · <b style="color:var(--green)">New release ${escapeHtml(latest.tag)} available on GitHub!</b>`
+        : `当前版本 <b>${escapeHtml(curVer)}</b> · <b style="color:var(--green)">发现新版本 ${escapeHtml(latest.tag)} 可前往 GitHub 下载！</b>`;
+    } else {
+      verNote.innerHTML = isEn()
+        ? `Current version <b>${escapeHtml(curVer)}</b> · Up to date (toggle Launch at Login from the desktop tray menu)`
+        : `当前版本 <b>${escapeHtml(curVer)}</b> · 已是最新（桌面版可在系统托盘菜单切换开机静默自启）`;
+    }
+  }
+}
+
+async function openReleasePage() {
+  const targetUrl = state.latestRelease?.url || state.releasesUrl;
+  if (state.desktopShellActive) {
+    try {
+      const resp = await fetch("/api/open-release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: targetUrl }),
+      });
+      if (resp.ok) return;
+    } catch (_) {}
+  }
+  window.open(targetUrl, "_blank", "noopener,noreferrer");
+}
+
+async function checkGitHubUpdate(manual = false) {
+  const btn = $("#checkUpdateButton");
+  if (manual && btn) btn.disabled = true;
+  try {
+    if (!state.appVersion) {
+      const verResp = await fetch(`/api/version?_=${Date.now()}`, { cache: "no-store" });
+      if (verResp.ok) {
+        const info = await verResp.json();
+        state.appVersion = info.version || "";
+        if (info.releases_url) state.releasesUrl = info.releases_url;
+        if (info.releases_api) state.releasesApi = info.releases_api;
+      }
+    }
+    renderUpdateUi();
+    if (!state.appVersion) return;
+
+    if (!manual) {
+      try {
+        const cached = JSON.parse(readStorage(RELEASE_CACHE_KEY) || "null");
+        if (cached && cached.at && Date.now() - cached.at < RELEASE_CACHE_TTL_MS && cached.tag) {
+          state.latestRelease = cached;
+          renderUpdateUi();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+    let ghResp;
+    try {
+      ghResp = await fetch(state.releasesApi, {
+        headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
+        signal: ctrl?.signal,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!ghResp.ok) throw new Error(`GitHub HTTP ${ghResp.status}`);
+    const release = await ghResp.json();
+    const tag = String(release.tag_name || "").trim();
+    const htmlUrl = String(release.html_url || state.releasesUrl).trim();
+    if (tag && parseSemverTuple(tag)) {
+      state.latestRelease = { tag, url: htmlUrl.startsWith(state.releasesUrl) ? htmlUrl : state.releasesUrl, at: Date.now() };
+      try {
+        localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(state.latestRelease));
+      } catch (_) {}
+    }
+    renderUpdateUi();
+    if (manual) {
+      const hasNewer = Boolean(state.latestRelease?.tag && compareSemver(state.latestRelease.tag, state.appVersion) > 0);
+      if (hasNewer) {
+        try {
+          localStorage.removeItem(RELEASE_DISMISS_KEY);
+        } catch (_) {}
+        renderUpdateUi();
+        showToastMessage(
+          isEn()
+            ? `New version ${state.latestRelease.tag} is available!`
+            : `发现新版本 ${state.latestRelease.tag}，点击顶部徽章即可前往下载`
+        );
+      } else {
+        showToastMessage(
+          isEn() ? `Already on the latest release (v${state.appVersion})` : `当前已是最新版本 (v${state.appVersion})`
+        );
+      }
+    }
+  } catch (err) {
+    if (manual) {
+      showToastMessage(
+        t("暂时无法连接 GitHub Releases，请检查网络或稍后再试", "Could not reach GitHub Releases; check network or try again later"),
+        true
+      );
+    }
+  } finally {
+    if (manual && btn) btn.disabled = false;
+  }
 }
 
 function setView(view, options = {}) {
@@ -3195,10 +4365,23 @@ function bindEvents() {
     }
 
     const selectNodeCard = event.target.closest("[data-select-node]");
-    if (selectNodeCard) {
+    if (selectNodeCard && !event.target.closest("[data-fit-node]")) {
       const nodeName = selectNodeCard.dataset.selectNode;
       state.selectedNode = state.selectedNode === nodeName ? "all" : nodeName;
       renderView("gpu", true);
+      return;
+    }
+
+    const fitNodeBtn = event.target.closest("[data-fit-node]");
+    if (fitNodeBtn) {
+      event.stopPropagation();
+      openBuilderWithPreset({ node: fitNodeBtn.dataset.fitNode });
+      return;
+    }
+
+    const inspectTrigger = event.target.closest("[data-inspect-job]");
+    if (inspectTrigger && !event.target.closest("[data-select-member],[data-jump-node]")) {
+      openJobInspector(inspectTrigger.dataset.inspectJob);
       return;
     }
 
@@ -3257,6 +4440,7 @@ function bindEvents() {
 
   $("#langButton")?.addEventListener("click", () => {
     setLanguage(state.lang === "en" ? "zh" : "en", true);
+    renderUpdateUi();
   });
 
   $("#simFsSlider")?.addEventListener("input", () => {
@@ -3335,6 +4519,115 @@ function bindEvents() {
     jobSearchTimer = setTimeout(() => renderJobsTableOnly(), 80);
   });
 
+  $$("#jobsModeTabs button").forEach((button) =>
+    button.addEventListener("click", () => {
+      setJobsMode(button.dataset.jobsMode);
+    })
+  );
+
+  $("#historyDaysSelect")?.addEventListener("change", (event) => {
+    state.historyDays = Number(event.target.value) || 7;
+    state.historyData = null;
+    fetchJobHistory(true);
+  });
+
+  $$("#historyFilter button").forEach((button) =>
+    button.addEventListener("click", () => {
+      $$("#historyFilter button").forEach((item) => item.classList.remove("selected"));
+      button.classList.add("selected");
+      state.historyFilter = button.dataset.histFilter;
+      renderHistoryTableOnly();
+    })
+  );
+
+  let histSearchTimer = null;
+  $("#historySearchInput")?.addEventListener("input", (event) => {
+    state.historySearch = event.target.value || "";
+    clearTimeout(histSearchTimer);
+    histSearchTimer = setTimeout(() => renderHistoryTableOnly(), 80);
+  });
+
+  $("#refreshHistoryBtn")?.addEventListener("click", () => fetchJobHistory(true));
+
+  $$("#cmdFormatSwitch button").forEach((button) =>
+    button.addEventListener("click", () => {
+      $$("#cmdFormatSwitch button").forEach((item) => item.classList.remove("selected"));
+      button.classList.add("selected");
+      state.cmdFormat = button.dataset.cmdFmt;
+      renderCommandBuilder();
+    })
+  );
+
+  $("#cmdGpusSelect")?.addEventListener("change", () => {
+    autoFitBuilderSpecs(true);
+    renderCommandBuilder();
+  });
+
+  $("#cmdNodeSelect")?.addEventListener("change", () => {
+    autoFitBuilderSpecs(true);
+    renderCommandBuilder();
+  });
+
+  ["#cmdAccountSelect", "#cmdPartitionSelect", "#cmdQosSelect", "#cmdTimeSelect", "#cmdJobNameInput", "#cmdScriptInput"].forEach(
+    (sel) => {
+      $(sel)?.addEventListener("input", renderCommandBuilder);
+      $(sel)?.addEventListener("change", renderCommandBuilder);
+    }
+  );
+
+  $("#cmdCpuInput")?.addEventListener("input", () => {
+    state.cmdCpuManual = true;
+    renderCommandBuilder();
+  });
+
+  $("#cmdMemInput")?.addEventListener("input", () => {
+    state.cmdMemManual = true;
+    renderCommandBuilder();
+  });
+
+  $("#cmdAutoFitBtn")?.addEventListener("click", () => {
+    autoFitBuilderSpecs(true);
+    renderCommandBuilder();
+    showToastMessage(t("已按当前空闲节点余量重新配比 CPU 与内存", "Re-fitted CPU & RAM to current idle node headroom"));
+  });
+
+  $("#copyCmdBtn")?.addEventListener("click", () => {
+    const text = $("#cmdOutputPre")?.textContent || "";
+    if (text) copyTextToClipboard(text, t("提交命令已复制到剪贴板", "Submit command copied to clipboard"));
+  });
+
+  $("#gotoBuilderFromSimBtn")?.addEventListener("click", () => {
+    openBuilderWithPreset({ account: state.simSelectedAcct || "" });
+  });
+
+  $("#inspectCloseBtn")?.addEventListener("click", closeJobInspector);
+  $("#jobInspectBackdrop")?.addEventListener("click", closeJobInspector);
+  $("#inspectRefreshBtn")?.addEventListener("click", () => fetchJobInspect(false));
+  $("#inspectCopyLogBtn")?.addEventListener("click", () => {
+    const text = $("#inspectLogPre")?.textContent || "";
+    if (text) copyTextToClipboard(text, t("日志内容已复制", "Log output copied to clipboard"));
+  });
+  $("#inspectAutoFollow")?.addEventListener("change", (event) => {
+    state.inspectAutoFollow = Boolean(event.target.checked);
+    syncInspectorAutoTimer();
+  });
+  $("#inspectLinesSelect")?.addEventListener("change", (event) => {
+    state.inspectLines = Number(event.target.value) || 250;
+    fetchJobInspect(true);
+  });
+  $$("#inspectStreamTabs button").forEach((button) =>
+    button.addEventListener("click", () => {
+      if (button.disabled) return;
+      state.inspectStream = button.dataset.logStream;
+      renderJobInspector(true);
+    })
+  );
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.inspectJobId) {
+      closeJobInspector();
+    }
+  });
+
   $("#rescanStorageBtn")?.addEventListener("click", () => {
     showToastMessage(t("已触发主目录空间重新扫描…", "Triggered home directory rescan…"));
     fetchMetrics(true, true);
@@ -3384,6 +4677,17 @@ function bindEvents() {
   $("#settingsForm").addEventListener("submit", saveSettings);
   $("#testConnectionButton").addEventListener("click", testConnection);
   $("#testProbeButton").addEventListener("click", () => fetchMetrics(true, true));
+  $("#testNotifyButton")?.addEventListener("click", sendTestNotification);
+  $("#checkUpdateButton")?.addEventListener("click", () => checkGitHubUpdate(true));
+  $("#updateBadgeBtn")?.addEventListener("click", openReleasePage);
+  $("#updateDismissBtn")?.addEventListener("click", () => {
+    if (state.latestRelease?.tag) {
+      try {
+        localStorage.setItem(RELEASE_DISMISS_KEY, state.latestRelease.tag);
+      } catch (_) {}
+    }
+    renderUpdateUi();
+  });
 
   window.addEventListener("hashchange", () => {
     const hashView = window.location.hash.replace(/^#/, "");
@@ -3407,6 +4711,7 @@ setView(VIEW_META[initialHash] ? initialHash : "overview", { updateHash: false }
 bindEvents();
 fetchSettings();
 fetchMetrics();
+checkGitHubUpdate(false);
 state.timer = setInterval(() => {
   if (!document.hidden) fetchMetrics(false);
 }, state.refreshMs);
