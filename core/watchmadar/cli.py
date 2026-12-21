@@ -19,7 +19,7 @@ import stat
 import sys
 import threading
 
-from . import APP_NAME, APP_VERSION, paths, platforms, settings
+from . import APP_NAME, APP_VERSION, history_db, paths, platforms, settings, ssh
 from .collector import trigger_background_refresh
 from .http_server import bind_free_port, warm_static_assets
 
@@ -165,5 +165,7 @@ def main(argv: list[str] | None = None) -> None:
         print("\nStopping dashboard")
     finally:
         server.server_close()
+        ssh.reset_sessions()
+        history_db.close()
         if guard is not None:
             guard.release()

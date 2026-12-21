@@ -8,13 +8,18 @@ same on every platform; only where the ``ssh`` binary lives differs
 
 from __future__ import annotations
 
+import atexit
 import os
+import queue
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from . import settings
@@ -24,6 +29,8 @@ from .settings import ssh_word
 # Keep Windows from flashing a console window for every ssh.exe call.
 _SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 _OCTAL_ESCAPE_RE = re.compile(r"(\\\d{3})+")
+_PERSISTENT_IDLE_SECONDS = 600.0
+_PERSISTENT_MAX_TIMEOUT = 60.0
 
 
 def find_ssh() -> str:
@@ -85,21 +92,42 @@ def _multiplex_options() -> list[str]:
     ]
 
 
-def ssh_command(command: str, host: str | None = None, user: str | None = None, port: str | None = None) -> list[str]:
-    """Build the ssh argv; ``host``/``user``/``port`` override the saved settings."""
+def _should_use_persistent_ssh() -> bool:
+    """Use a persistent read-only ``ssh -T`` shell where OpenSSH lacks ControlMaster."""
+    mode = os.environ.get("MADAR_SSH_MULTIPLEX", "").strip().lower()
+    if mode in {"0", "false", "no", "off"}:
+        return False
+    if mode == "persistent":
+        return True
+    if mode in {"1", "true", "yes", "on"}:
+        return os.name == "nt"
+    return os.name == "nt" and not settings.CURRENT.ssh_bin
+
+
+def _ssh_base_args(
+    host: str | None = None,
+    user: str | None = None,
+    port: str | None = None,
+    *,
+    multiplex_opts: list[str] | None = None,
+    disable_tty: bool = False,
+) -> tuple[list[str], str]:
     host = settings.CURRENT.ssh_host if host is None else host
     user = settings.CURRENT.ssh_user if user is None else user
     port = settings.CURRENT.ssh_port if port is None else port
     target = f"{user}@{host}" if user else host
-    args = [
-        find_ssh(),
+    args = [find_ssh()]
+    if disable_tty:
+        args.append("-T")
+    args.extend([
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=10",
         "-o", "ServerAliveInterval=10",
         "-o", "ServerAliveCountMax=2",
         "-o", "StrictHostKeyChecking=accept-new",
-    ]
-    args.extend(_multiplex_options())
+    ])
+    if multiplex_opts:
+        args.extend(multiplex_opts)
     config = Path(settings.CURRENT.ssh_config).expanduser()
     if settings.CURRENT.ssh_config:
         try:
@@ -109,11 +137,284 @@ def ssh_command(command: str, host: str | None = None, user: str | None = None, 
             pass
     if port:
         args.extend(["-p", port])
+    return args, target
+
+
+def ssh_command(command: str, host: str | None = None, user: str | None = None, port: str | None = None) -> list[str]:
+    """Build the ssh argv; ``host``/``user``/``port`` override the saved settings."""
+    args, target = _ssh_base_args(host=host, user=user, port=port, multiplex_opts=_multiplex_options())
     args.extend([target, command])
     return args
 
 
-def run_remote(command: str, timeout: float | None = None) -> str:
+def ssh_persistent_command(host: str | None = None, user: str | None = None, port: str | None = None) -> list[str]:
+    """Build the argv for a persistent non-TTY POSIX shell session over SSH."""
+    args, target = _ssh_base_args(host=host, user=user, port=port, disable_tty=True)
+    args.extend([target, "exec /bin/sh"])
+    return args
+
+
+class _PersistentSshSession:
+    """Serialize fast read-only probes over a single ``ssh -T exec /bin/sh`` channel.
+
+    Uses fresh child pipes (detached from the sidecar's watched stdin pipe),
+    random framing markers, a reader thread for exact per-command timeouts on
+    Windows, and clean teardown on errors or connection settings changes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._key: tuple | None = None
+        self._stdout_q: queue.Queue[bytes | None] | None = None
+        self._stderr_lock = threading.Lock()
+        self._stderr_lines: deque[str] = deque(maxlen=80)
+        self._last_used = 0.0
+        self._connect_count = 0
+        self._reused_calls = 0
+        self._fallback_count = 0
+
+    def _session_key(self) -> tuple:
+        return (
+            find_ssh(),
+            settings.CURRENT.ssh_host,
+            settings.CURRENT.ssh_user,
+            settings.CURRENT.ssh_port,
+            settings.CURRENT.ssh_config,
+        )
+
+    def _terminate_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._key = None
+        self._stdout_q = None
+        self._last_used = 0.0
+        if proc is None:
+            return
+        try:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream and not stream.closed:
+                    stream.close()
+            except OSError:
+                pass
+
+    def reset(self) -> None:
+        with self._lock:
+            self._terminate_locked()
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "active": bool(self._proc is not None and self._proc.poll() is None),
+                "connect_count": self._connect_count,
+                "reused_calls": self._reused_calls,
+                "fallback_count": self._fallback_count,
+            }
+
+    def record_fallback(self) -> None:
+        with self._lock:
+            self._fallback_count += 1
+
+    def _spawn_locked(self, key: tuple) -> None:
+        self._terminate_locked()
+        with self._stderr_lock:
+            self._stderr_lines.clear()
+        proc = subprocess.Popen(
+            ssh_persistent_command(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=-1,
+            creationflags=_SUBPROCESS_FLAGS,
+        )
+        out_q: queue.Queue[bytes | None] = queue.Queue()
+
+        def _read_stdout() -> None:
+            try:
+                assert proc.stdout is not None
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    out_q.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                out_q.put(None)
+
+        def _read_stderr() -> None:
+            try:
+                assert proc.stderr is not None
+                while True:
+                    line = proc.stderr.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if text:
+                        with self._stderr_lock:
+                            self._stderr_lines.append(text)
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=_read_stdout, name="ssh-mux-out", daemon=True).start()
+        threading.Thread(target=_read_stderr, name="ssh-mux-err", daemon=True).start()
+        self._proc = proc
+        self._key = key
+        self._stdout_q = out_q
+        self._last_used = time.monotonic()
+        self._connect_count += 1
+
+    def _drain_stderr(self) -> str:
+        with self._stderr_lock:
+            detail = " ".join(self._stderr_lines)
+            self._stderr_lines.clear()
+        return _OCTAL_ESCAPE_RE.sub("", detail).strip(" :")
+
+    def _execute_once_locked(self, command: str, timeout: float) -> tuple[str | None, int | None, bool, str]:
+        proc = self._proc
+        out_q = self._stdout_q
+        if proc is None or out_q is None or proc.stdin is None:
+            return None, None, False, "persistent ssh session is not running"
+
+        token = secrets.token_hex(12)
+        begin = f"__WM_BEGIN_{token}__"
+        end = f"__WM_END_{token}__"
+        heredoc = f"__WM_CMD_{token}__"
+        cmd_text = command.replace("\r\n", "\n").rstrip("\n")
+        frame = (
+            f"__wm_cmd=$(cat <<'{heredoc}'\n"
+            f"{cmd_text}\n"
+            f"{heredoc}\n"
+            f")\n"
+            f"printf '%s\\n' '{begin}'\n"
+            f"( eval \"$__wm_cmd\" ) </dev/null\n"
+            f"__wm_rc=$?\n"
+            f"printf '\\n%s:%d\\n' '{end}' \"$__wm_rc\"\n"
+            f"unset __wm_cmd __wm_rc\n"
+        )
+        with self._stderr_lock:
+            self._stderr_lines.clear()
+
+        try:
+            proc.stdin.write(frame.encode("utf-8"))
+            proc.stdin.flush()
+        except OSError as exc:
+            detail = self._drain_stderr() or str(exc)
+            self._terminate_locked()
+            return None, None, False, detail
+
+        deadline = time.monotonic() + timeout
+        saw_begin = False
+        captured: list[str] = []
+        end_prefix = end + ":"
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._terminate_locked()
+                raise subprocess.TimeoutExpired(cmd=["ssh", settings.CURRENT.ssh_host], timeout=timeout)
+            try:
+                raw_line = out_q.get(timeout=remaining)
+            except queue.Empty:
+                self._terminate_locked()
+                raise subprocess.TimeoutExpired(cmd=["ssh", settings.CURRENT.ssh_host], timeout=timeout)
+            if raw_line is None:
+                time.sleep(0.02)
+                detail = self._drain_stderr()
+                self._terminate_locked()
+                return None, None, saw_begin, detail
+            line = raw_line.decode("utf-8", errors="replace")
+            stripped = line.rstrip("\r\n")
+            if not saw_begin:
+                if stripped == begin:
+                    saw_begin = True
+                continue
+            if stripped.startswith(end_prefix):
+                try:
+                    rc = int(stripped[len(end_prefix):].strip())
+                except ValueError:
+                    rc = 1
+                self._last_used = time.monotonic()
+                out = "".join(captured)
+                # Strip exactly the single '\n' prepended before the end marker.
+                if out.endswith("\n"):
+                    out = out[:-1]
+                if rc != 0:
+                    # Wait briefly so the stderr reader thread can flush lines written right before exit.
+                    with self._stderr_lock:
+                        need_wait = not self._stderr_lines
+                    if need_wait:
+                        time.sleep(0.03)
+                return out, rc, True, self._drain_stderr()
+            captured.append(line)
+
+    def run(self, command: str, timeout: float) -> tuple[bool, str]:
+        with self._lock:
+            for attempt in range(2):
+                key = self._session_key()
+                now = time.monotonic()
+                alive = (
+                    self._proc is not None
+                    and self._proc.poll() is None
+                    and self._key == key
+                    and (self._last_used == 0.0 or (now - self._last_used) < _PERSISTENT_IDLE_SECONDS)
+                )
+                if not alive:
+                    self._spawn_locked(key)
+                else:
+                    self._reused_calls += 1
+                stdout, rc, saw_begin, detail = self._execute_once_locked(command, timeout)
+                if rc is not None and stdout is not None:
+                    if rc != 0:
+                        msg = detail or stdout.strip().replace("\n", " ")
+                        raise RuntimeError(f"SSH command failed ({rc}): {msg[:240]}")
+                    return False, stdout
+                if alive and attempt == 0:
+                    continue
+                if not saw_begin and classify_ssh_error(detail) == "other":
+                    self._fallback_count += 1
+                    return True, ""
+                raise RuntimeError(f"SSH command failed (255): {detail[:240]}")
+        return True, ""
+
+
+_PERSISTENT_SESSION = _PersistentSshSession()
+
+
+def reset_sessions() -> None:
+    """Close any cached persistent SSH session (on exit or connection change)."""
+    _PERSISTENT_SESSION.reset()
+
+
+def transport_stats() -> dict:
+    """Return lightweight metadata about the active SSH multiplexing mode."""
+    if _should_use_persistent_ssh():
+        mode = "persistent"
+    elif _multiplex_options():
+        mode = "controlmaster"
+    else:
+        mode = "oneshot"
+    return {"mode": mode, **_PERSISTENT_SESSION.stats()}
+
+
+atexit.register(reset_sessions)
+
+
+def _run_oneshot(command: str, timeout: float) -> str:
     completed = subprocess.run(
         ssh_command(command),
         # Never inherit stdin: in --sidecar mode stdin is an open pipe watched
@@ -124,7 +425,7 @@ def run_remote(command: str, timeout: float | None = None) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout or settings.CURRENT.ssh_timeout,
+        timeout=timeout,
         check=False,
         creationflags=_SUBPROCESS_FLAGS,
     )
@@ -132,6 +433,18 @@ def run_remote(command: str, timeout: float | None = None) -> str:
         detail = (completed.stderr or completed.stdout).strip().replace("\n", " ")
         raise RuntimeError(f"SSH command failed ({completed.returncode}): {detail[:240]}")
     return completed.stdout
+
+
+def run_remote(command: str, timeout: float | None = None, *, persistent: bool = True) -> str:
+    effective_timeout = float(timeout or settings.CURRENT.ssh_timeout)
+    if persistent and effective_timeout <= _PERSISTENT_MAX_TIMEOUT and _should_use_persistent_ssh():
+        try:
+            need_fallback, stdout = _PERSISTENT_SESSION.run(command, effective_timeout)
+            if not need_fallback:
+                return stdout
+        except OSError:
+            _PERSISTENT_SESSION.record_fallback()
+    return _run_oneshot(command, effective_timeout)
 
 
 def clean_login_name(value: str) -> str:

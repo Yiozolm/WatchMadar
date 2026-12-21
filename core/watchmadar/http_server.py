@@ -32,6 +32,8 @@ from . import APP_VERSION, paths, platforms
 from .collector import (
     add_project_scan_dir,
     get_events_since,
+    get_insights,
+    get_offline_snapshot,
     inspect_user_job,
     is_desktop_shell_active,
     latest_event_seq,
@@ -248,6 +250,42 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 since = 0
             raw = json.dumps(get_events_since(since), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+
+        if path == "/api/insights":
+            query = parse_qs(parsed.query)
+            try:
+                days = int(query.get("days", ["30"])[0])
+            except (TypeError, ValueError):
+                days = 30
+            tz_offset_min: int | None = None
+            raw_tz = query.get("tz_offset", [""])[0].strip()
+            if raw_tz:
+                try:
+                    tz_offset_min = int(raw_tz)
+                except (TypeError, ValueError):
+                    tz_offset_min = None
+            raw = json.dumps(get_insights(days=days, tz_offset_min=tz_offset_min), ensure_ascii=False).encode("utf-8")
+            data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
+            self._write_bytes(
+                data,
+                "application/json; charset=utf-8",
+                cache_control="no-store",
+                is_gzip=data is not raw,
+                vary_encoding=True,
+            )
+            return
+
+        if path == "/api/snapshot":
+            raw = json.dumps(get_offline_snapshot(), ensure_ascii=False).encode("utf-8")
             data = gzip.compress(raw, compresslevel=5) if accept_gzip and len(raw) > 256 else raw
             self._write_bytes(
                 data,

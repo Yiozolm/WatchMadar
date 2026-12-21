@@ -23,7 +23,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from . import platforms, remote, settings
+from . import history_db, platforms, remote, settings
 from .slurm import (
     build_priority_payload,
     build_qos_payload,
@@ -39,7 +39,7 @@ from .slurm import (
     parse_sshare,
     to_int,
 )
-from .ssh import clean_login_name, run_remote
+from .ssh import clean_login_name, reset_sessions, run_remote, transport_stats
 from .storage import (
     GIB,
     KIB,
@@ -140,6 +140,7 @@ _PROJECT_DU_CACHE: dict[str, dict] = {}
 _PROJECT_DU_VER = 0
 _PROJECT_DU_TIMEOUT = 240  # 4 minutes overall cap per project scan
 _DU_REFRESH_SECONDS = 1800  # 30 minutes
+_DU_HYDRATED_SCOPE = ""
 _HISTORY_LOCK = threading.Lock()
 _HISTORY_COND = threading.Condition(_HISTORY_LOCK)
 _HISTORY_IN_FLIGHT: set[int] = set()
@@ -160,6 +161,44 @@ _WATCH_STATE: dict = {
     "alerted_quotas": set(),
 }
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
+
+
+def _hydrate_persisted_du() -> None:
+    """Restore cached ``home_du`` / ``project_du`` from SQLite for the active scope."""
+    global _DU_HYDRATED_SCOPE, _PROJECT_DU_VER
+    scope = history_db.scope_key()
+    with _CACHE_LOCK:
+        if _DU_HYDRATED_SCOPE == scope:
+            return
+        _DU_HYDRATED_SCOPE = scope
+        scan_dirs = list(settings.CURRENT.project_scan_dirs)
+
+    home_snap = history_db.load_snapshot(scope, "home_du")
+    if home_snap:
+        hp = home_snap["payload"]
+        with _DU_LOCK:
+            if _DU_CACHE["at"] == 0.0 and not _DU_CACHE["subdirs"] and not _DU_CACHE["scanning"]:
+                _DU_CACHE.update({
+                    "home_kb": int(hp.get("home_kb") or 0),
+                    "subdirs": [dict(item) for item in hp.get("subdirs") or []],
+                    "timed_out_dirs": list(hp.get("timed_out_dirs") or []),
+                })
+
+    if scan_dirs:
+        allowed = set(scan_dirs)
+        proj_snaps = history_db.load_snapshots_by_kind(scope, "project_du")
+        restored = 0
+        with _PROJECT_DU_LOCK:
+            for item in proj_snaps:
+                path = item["subkey"]
+                if path not in allowed or path in _PROJECT_DU_CACHE:
+                    continue
+                entry = _copy_project_scan(item["payload"])
+                entry["scanning"] = False
+                _PROJECT_DU_CACHE[path] = entry
+                restored += 1
+            if restored:
+                _PROJECT_DU_VER += 1
 
 
 def _parse_and_store_du(raw: str, fallback_home: str = "~") -> None:
@@ -213,6 +252,7 @@ def _parse_and_store_du(raw: str, fallback_home: str = "~") -> None:
         })
 
     timed_out_sorted = sorted(set(timed_out_dirs))
+    persisted_home: dict | None = None
     with _DU_LOCK:
         _DU_CACHE.update({
             "at": time.monotonic(),
@@ -221,6 +261,14 @@ def _parse_and_store_du(raw: str, fallback_home: str = "~") -> None:
             "timed_out_dirs": timed_out_sorted,
             "scanning": False,
         })
+        if _DU_CACHE["home_kb"] > 0 or _DU_CACHE["subdirs"]:
+            persisted_home = {
+                "home_kb": _DU_CACHE["home_kb"],
+                "subdirs": [dict(item) for item in _DU_CACHE["subdirs"]],
+                "timed_out_dirs": list(_DU_CACHE["timed_out_dirs"]),
+            }
+    if persisted_home is not None:
+        history_db.save_snapshot(history_db.scope_key(), "home_du", persisted_home)
 
 
 def _snapshot_quota_state() -> tuple[dict | None, list[dict], str]:
@@ -329,6 +377,7 @@ def remove_project_scan_dir(raw_path: str) -> dict:
             for path, entry in _PROJECT_DU_CACHE.items()
             if path in scan_dirs
         }
+    history_db.delete_snapshot(history_db.scope_key(), "project_du", subkey=target)
     return {
         "ok": True,
         "path": target,
@@ -413,7 +462,7 @@ def trigger_project_du_scan(target: str = "all") -> dict:
                             continue
                     cmd = remote.build_project_du_command(path)
                     try:
-                        raw = run_remote(cmd, timeout=_PROJECT_DU_TIMEOUT)
+                        raw = run_remote(cmd, timeout=_PROJECT_DU_TIMEOUT, persistent=False)
                         parsed = parse_project_du_output(raw, target_path=path, truncated=False)
                     except subprocess.TimeoutExpired as exc:
                         partial = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -428,9 +477,13 @@ def trigger_project_du_scan(target: str = "all") -> dict:
                     with _CACHE_LOCK:
                         if gen != _CACHE_GEN or path not in settings.CURRENT.project_scan_dirs:
                             continue
+                        scope = history_db.scope_key()
                     with _PROJECT_DU_LOCK:
                         _PROJECT_DU_CACHE[path] = parsed
                         _PROJECT_DU_VER += 1
+                    history_db.save_snapshot(scope, "project_du", parsed, subkey=path)
+                    if parsed.get("exists") is not False and not parsed.get("error"):
+                        history_db.record_project_dir_sample(scope, path, float(parsed.get("used_gb") or 0.0))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -538,7 +591,7 @@ def _trigger_du_scan(home_path: str = "~", force: bool = False) -> None:
     def _worker():
         time.sleep(1.0)
         try:
-            raw = run_remote(remote.DU_COMMAND, timeout=160)
+            raw = run_remote(remote.DU_COMMAND, timeout=160, persistent=False)
             _parse_and_store_du(raw, fallback_home=home_path)
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
@@ -572,6 +625,7 @@ def _store_quota_banner(raw: str) -> None:
 
 
 def _collect_storage(raw: str | None = None, quota_raw: str | None = None, force_du: bool = False) -> dict:
+    _hydrate_persisted_du()
     if quota_raw is not None:
         _store_quota_banner(quota_raw)
 
@@ -783,7 +837,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
 
 
 def update_settings(data: dict) -> dict:
-    global _CACHE_GEN, _PROJECT_DU_VER
+    global _CACHE_GEN, _PROJECT_DU_VER, _DU_HYDRATED_SCOPE
     with _CACHE_LOCK:
         before = settings.connection_key()
         before_scan_dirs = list(settings.CURRENT.project_scan_dirs)
@@ -802,6 +856,9 @@ def update_settings(data: dict) -> dict:
             _UTIL_HISTORY.clear()
         save_error = settings.save_settings()
     if connection_changed:
+        reset_sessions()
+        with _CACHE_LOCK:
+            _DU_HYDRATED_SCOPE = ""
         with _DU_LOCK:
             _DU_CACHE.update({"at": 0.0, "home_kb": 0, "subdirs": [], "timed_out_dirs": [], "scanning": False})
         with _QUOTA_LOCK:
@@ -906,6 +963,14 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
             print(f"[madar-dashboard] SSH probe failed: {exc}")
         if payload.get("cluster", {}).get("connected"):
             _evaluate_notification_events(payload, gen=gen)
+            with _CACHE_LOCK:
+                same_gen = gen == _CACHE_GEN
+                scope = history_db.scope_key()
+            if same_gen:
+                persisted = _sync_du_into_payload(payload)
+                history_db.save_snapshot(scope, "metrics", persisted)
+                history_db.record_cluster_sample(scope, persisted.get("cluster") or {})
+                history_db.record_quota_samples(scope, persisted.get("storage") or {})
         with _CACHE_LOCK:
             _store_cache_locked(payload, du_state=du_state_before, gen=gen)
             _sync_cache_du_locked()
@@ -1065,6 +1130,36 @@ def get_events_since(since_seq: int = 0) -> dict:
         seq = _EVENT_SEQ
         events = [ev for ev in _RECENT_EVENTS if ev["seq"] > since_seq]
     return {"ok": True, "latest_seq": seq, "events": events}
+
+
+def get_insights(days: int = 30, tz_offset_min: int | None = None) -> dict:
+    """Return local SQLite heatmap, quota growth forecasts, and SSH transport stats."""
+    scope = history_db.scope_key()
+    return {
+        "ok": True,
+        "db": history_db.db_status(scope),
+        "transport": transport_stats(),
+        "quota_trends": history_db.build_quota_trends(scope, days=14),
+        "heatmap": history_db.build_heatmap(scope, days=days, tz_offset_min=tz_offset_min),
+    }
+
+
+def get_offline_snapshot() -> dict:
+    """Return the latest saved ``metrics`` snapshot for the current SSH scope."""
+    scope = history_db.scope_key()
+    snap = history_db.load_snapshot(scope, "metrics")
+    if not snap:
+        return {"ok": True, "has_snapshot": False, "saved_at": None, "age_seconds": None, "payload": None}
+    saved_ts = float(snap["saved_at"])
+    age_s = max(round(time.time() - saved_ts, 1), 0.0)
+    saved_iso = datetime.fromtimestamp(saved_ts, tz=timezone.utc).isoformat()
+    return {
+        "ok": True,
+        "has_snapshot": True,
+        "saved_at": saved_iso,
+        "age_seconds": age_s,
+        "payload": snap["payload"],
+    }
 
 
 def send_test_notification(lang: str = "zh") -> dict:

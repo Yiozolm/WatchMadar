@@ -167,7 +167,7 @@ class SshSubprocessHygieneTest(unittest.TestCase):
 
         fake = subprocess.CompletedProcess(["ssh"], 0, stdout="USER|alice\nHOST|login\nSLURM|yes\n", stderr="")
         with mock.patch("subprocess.run", return_value=fake) as run_mock:
-            ssh.run_remote("echo ok", timeout=5)
+            ssh.run_remote("echo ok", timeout=5, persistent=False)
             self.assertEqual(run_mock.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
             ssh.test_connection({"ssh_host": "madar"})
             self.assertEqual(run_mock.call_args.kwargs.get("stdin"), subprocess.DEVNULL)

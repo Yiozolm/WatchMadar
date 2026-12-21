@@ -31,7 +31,6 @@ EXCLUDED_MODULES = (
     "turtle",
     "ensurepip",
     "venv",
-    "sqlite3",
     "curses",
     "lib2to3",
     "multiprocessing",

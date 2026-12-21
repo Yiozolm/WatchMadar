@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import time
@@ -12,9 +13,26 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core"))
 
-from watchmadar import collector, remote, settings, slurm, storage  # noqa: E402
+from watchmadar import collector, history_db, remote, settings, slurm, storage  # noqa: E402
 
 DATA = ROOT / "tests" / "fake_cluster" / "data"
+_DB_PATCH = None
+
+
+def setUpModule():
+    global _DB_PATCH
+    tmp = Path(tempfile.mkdtemp(prefix="wm-parsers-db-")) / "watchmadar.db"
+    _DB_PATCH = mock.patch.dict(os.environ, {"MADAR_DB_FILE": str(tmp)})
+    _DB_PATCH.start()
+    history_db.close()
+
+
+def tearDownModule():
+    global _DB_PATCH
+    history_db.close()
+    if _DB_PATCH is not None:
+        _DB_PATCH.stop()
+        _DB_PATCH = None
 
 
 def fixture(name: str) -> str:
