@@ -512,6 +512,8 @@ def parse_jobs(
         expanded_nodes = expand_nodelist(node_clean)
         raw_nodes = to_int(parts[13].strip(), 0) if len(parts) > 13 else 0
         node_count = max(raw_nodes, len(expanded_nodes), 1)
+        # Unlike %b (GRES per node), %C is already the job total (or per array task).
+        cpus = max(to_int(parts[14].strip(), 0), 0) if len(parts) > 14 else 0
         gpus_per_node = gpu_request(gres)
         total_job_gpus = gpus_per_node * node_count
         task_count = array_task_count(job_id) if status != "RUNNING" else 1
@@ -558,6 +560,7 @@ def parse_jobs(
             "qos": qos,
             "partition": partition,
             "gpus": total_job_gpus,
+            "cpus": cpus,
             "task_count": task_count,
             "elapsed": elapsed,
             "time_limit": time_limit,

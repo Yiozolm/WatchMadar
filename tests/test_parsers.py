@@ -144,12 +144,16 @@ class ClusterParsingTest(unittest.TestCase):
 
     def test_multinode_and_cpu_only_jobs_on_gpu_nodes(self):
         raw_queue = (
-            "5001|ddp-16|alice|gpu|gres/gpu:h200:8|1:00:00|RUNNING|gpu-[01-02]|None|4000|kuex0095|normal|12:00:00|2\n"
-            "5002|shell|bob|interactive|N/A|0:10:00|RUNNING|gpu-04|None|3000|kuex0095|normal|2:00:00|1\n"
+            "5001|ddp-16|alice|gpu|gres/gpu:h200:8|1:00:00|RUNNING|gpu-[01-02]|None|4000|kuex0095|normal|12:00:00|2|16\n"
+            "5002|shell|bob|interactive|N/A|0:10:00|RUNNING|gpu-04|None|3000|kuex0095|normal|2:00:00|1|8\n"
         )
         jobs = slurm.parse_jobs(raw_queue)
         self.assertEqual(jobs[0]["gpus"], 16)
+        self.assertEqual(jobs[0]["cpus"], 16)
         self.assertEqual(jobs[1]["gpus"], 0)
+        self.assertEqual(jobs[1]["cpus"], 8)
+        legacy = slurm.parse_jobs("5003|legacy|carol|gpu|gres/gpu:h200:1|0:05:00|RUNNING|gpu-04|None|3000|kuex0095|normal|1:00:00|1\n")
+        self.assertEqual(legacy[0]["cpus"], 0)
         _, gpus = slurm.parse_nodes(fixture("nodes.txt"), jobs, self.partitions)
         gpu02_owners = [g["owner"] for g in gpus if g["node"] == "gpu-02" and g["status"] == "busy"]
         self.assertEqual(gpu02_owners, ["alice"] * 8)
@@ -462,6 +466,7 @@ class RemoteCommandTest(unittest.TestCase):
         self.assertNotIn("__MADAR_STORAGE__", quota_only)
         self.assertIn("__MADAR_QUOTA__", quota_only)
         self.assertIn("show partition", full)
+        self.assertIn('"%i|%j|%u|%P|%b|%M|%T|%N|%r|%Q|%a|%q|%l|%D|%C"', lean)
         self.assertIn("__MADAR_ASSOC__", full)
         self.assertIn("__MADAR_MYQOS__", full)
         self.assertIn("__MADAR_STORAGE__", full)

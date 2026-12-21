@@ -426,7 +426,7 @@
             <article class="stat-card accent-green">
               <div class="stat-top"><span data-i18n="jobs.cardRunning">运行中 (RUNNING)</span><span class="stat-icon">⌁</span></div>
               <div class="stat-value"><strong id="jobPageRunning">—</strong><small> jobs</small></div>
-              <div class="stat-foot"><span class="trend up" id="jobPageGpuUsed">占用 — 张 GPU</span><span data-i18n="jobs.footExecuting">正在执行</span></div>
+              <div class="stat-foot"><span class="trend up" id="jobPageGpuUsed">— 卡 · — 核</span><span data-i18n="jobs.footExecuting">正在执行</span></div>
             </article>
             <article class="stat-card accent-orange">
               <div class="stat-top"><span data-i18n="jobs.cardPending">排队中 (PENDING)</span><span class="stat-icon">◒</span></div>
@@ -484,6 +484,7 @@
                     <th data-i18n="jobs.thPart">分区</th>
                     <th data-i18n="jobs.thNode">节点</th>
                     <th data-i18n="jobs.thGpu">GPU</th>
+                    <th data-i18n="jobs.thCpu">CPU</th>
                     <th data-i18n="jobs.thPrio">优先级 (FairShare+Part+Age)</th>
                     <th data-i18n="jobs.thTime">运行 / 时限</th>
                     <th data-i18n="jobs.thStatus">状态</th>
@@ -805,6 +806,6 @@
         </footer>
       </main>
     </div>
-    <script src="app.js?v=15"></script>
+    <script src="app.js?v=16"></script>
   </body>
 </html>

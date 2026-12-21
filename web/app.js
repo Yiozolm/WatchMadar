@@ -185,6 +185,7 @@ const I18N_EN = {
   "jobs.thPart": "Partition",
   "jobs.thNode": "Node",
   "jobs.thGpu": "GPU",
+  "jobs.thCpu": "CPU",
   "jobs.thPrio": "Priority (FairShare+Part+Age)",
   "jobs.thTime": "Elapsed / Limit",
   "jobs.thStatus": "Status",
@@ -547,7 +548,7 @@ function applyStaticI18n() {
     $("#storageDetailTotal").textContent = t("总容量 50 GB", "Total capacity 50 GB");
     $("#storageDetailHealth").innerHTML = `<i></i>${connText}`;
     $("#storageDetailFoot").innerHTML = t("主目录 <b>—</b>", "Home <b>—</b>");
-    $("#jobPageGpuUsed").textContent = t("占用 — 张 GPU", "Using — GPUs");
+    $("#jobPageGpuUsed").textContent = t("— 卡 · — 核", "— GPUs · — CPUs");
     $("#jobPageGroupTotal").textContent = t(" / 同组 —", " / Group —");
     $("#jobPageMineUser").textContent = t("当前 SSH 用户", "Current SSH user");
     $("#jobPageGroupFoot").textContent = t("同组他人 —", "Teammates —");
@@ -2064,6 +2065,17 @@ function renderJobRowHtml(job, sshUser = "") {
             : `${taskCount} 个数组子任务 × 每任务 ${job.gpus} 卡 (共 ${job.gpus * taskCount} 卡)`
         )}">${job.gpus}<small style="color:var(--muted)">×${taskCount}</small></span>`
       : `${job.gpus}`;
+  const rawCpus = job.cpus;
+  const hasCpus = rawCpus !== null && rawCpus !== undefined;
+  const cpuCell = !hasCpus
+    ? `<span style="color:var(--muted-2)">—</span>`
+    : taskCount > 1
+      ? `<span title="${escapeHtml(
+          isEn()
+            ? `${taskCount} pending array tasks × ${rawCpus} CPU each (${rawCpus * taskCount} CPUs total)`
+            : `${taskCount} 个数组子任务 × 每任务 ${rawCpus} 核 (共 ${rawCpus * taskCount} 核)`
+        )}">${rawCpus}<small style="color:var(--muted)">×${taskCount}</small></span>`
+      : `${rawCpus}`;
   const rowStyle = isMine
     ? `style="background:rgba(56,214,161,.04)"`
     : isTeammate
@@ -2076,6 +2088,7 @@ function renderJobRowHtml(job, sshUser = "") {
     <td>${escapeHtml(job.partition)}</td>
     <td>${nodeCell}</td>
     <td>${gpuCell}</td>
+    <td>${cpuCell}</td>
     <td title="${escapeHtml(prioTooltip)}">
       <div class="prio-cell-wrap">
         <div class="prio-cell-top"><strong>${prio}</strong><small>${bd.fairshare}+${bd.partition}+${bd.age}</small></div>
@@ -2118,7 +2131,7 @@ function renderJobsPage() {
     $("#groupMembersGrid").innerHTML = `<div class="empty-state">${t("未连接服务器，暂无同组人员数据", "Disconnected from server. No research group member data available.")}</div>`;
     $("#jobsShownCount").textContent = "0";
     $("#jobsTotalCount").textContent = "0";
-    $("#jobsTable").innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("未连接服务器，暂无任务队列数据", "Disconnected from server. No job queue data available.")}</td></tr>`;
+    $("#jobsTable").innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("未连接服务器，暂无任务队列数据", "Disconnected from server. No job queue data available.")}</td></tr>`;
     return;
   }
 
@@ -2133,10 +2146,18 @@ function renderJobsPage() {
   const groupJobsCount = groupInfo.total_jobs ?? jobs.filter((j) => j.is_group).length;
   const teammateJobsCount = groupInfo.teammate_total_jobs ?? jobs.filter((j) => j.is_teammate).length;
   const runningGpuSum = runningJobs.reduce((acc, j) => acc + (Number(j.gpus) || 0), 0);
+  const runningCpuSum = runningJobs.reduce((acc, j) => acc + (Number(j.cpus) || 0), 0);
+  const hasRunningCpuData = runningJobs.length === 0 || runningJobs.some((j) => j.cpus !== null && j.cpus !== undefined);
 
   $("#jobPageTotal").textContent = jobs.length;
   $("#jobPageRunning").textContent = runningJobs.length;
-  $("#jobPageGpuUsed").textContent = isEn() ? `Using ${runningGpuSum} GPUs` : `共占用 ${runningGpuSum} 张 GPU`;
+  $("#jobPageGpuUsed").textContent = hasRunningCpuData
+    ? isEn()
+      ? `${runningGpuSum} GPUs · ${runningCpuSum} CPUs`
+      : `共 ${runningGpuSum} 卡 · ${runningCpuSum} 核`
+    : isEn()
+      ? `Using ${runningGpuSum} GPUs`
+      : `共占用 ${runningGpuSum} 张 GPU`;
   $("#jobPagePending").textContent = pendingJobs.length;
   $("#jobPageMine").textContent = myJobs.length;
   $("#jobPageGroupTotal").textContent = isEn() ? ` / Group ${groupJobsCount}` : ` / 同组 ${groupJobsCount} 个`;
@@ -2270,7 +2291,7 @@ function renderJobsTableOnly() {
   $("#jobsTotalCount").textContent = jobs.length;
 
   if (!filtered.length) {
-    $("#jobsTable").innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("无符合筛选条件的任务", "No jobs match the current filter")}</td></tr>`;
+    $("#jobsTable").innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("无符合筛选条件的任务", "No jobs match the current filter")}</td></tr>`;
     return;
   }
   $("#jobsTable").innerHTML = filtered.map((job) => renderJobRowHtml(job, sshUser)).join("");

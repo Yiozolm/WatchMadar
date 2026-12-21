@@ -1568,6 +1568,7 @@
  "jobs": [
   {
    "account": "kuex0095",
+   "cpus": 16,
    "elapsed": "1-02:13:44",
    "eligible": false,
    "gpus": 2,
@@ -1599,6 +1600,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 8,
    "elapsed": "52:10",
    "eligible": false,
    "gpus": 1,
@@ -1630,6 +1632,7 @@
   },
   {
    "account": "kuex0101",
+   "cpus": 16,
    "elapsed": "10:41:02",
    "eligible": false,
    "gpus": 2,
@@ -1661,6 +1664,7 @@
   },
   {
    "account": "kuex0120",
+   "cpus": 48,
    "elapsed": "5:44:30",
    "eligible": false,
    "gpus": 3,
@@ -1692,6 +1696,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 12,
    "elapsed": "3:12:09",
    "eligible": false,
    "gpus": 1,
@@ -1723,6 +1728,7 @@
   },
   {
    "account": "kurs0042",
+   "cpus": 64,
    "elapsed": "2-11:05:19",
    "eligible": false,
    "gpus": 8,
@@ -1754,6 +1760,7 @@
   },
   {
    "account": "kuex0133",
+   "cpus": 64,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 8,
@@ -1785,6 +1792,7 @@
   },
   {
    "account": "kuex0133",
+   "cpus": 64,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 8,
@@ -1816,6 +1824,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 32,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 4,
@@ -1847,6 +1856,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 1,
@@ -1878,6 +1888,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 16,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 2,
@@ -1909,6 +1920,7 @@
   },
   {
    "account": "kuex0095",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 1,
@@ -1940,6 +1952,7 @@
   },
   {
    "account": "kuex0101",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 0,
@@ -1971,6 +1984,7 @@
   },
   {
    "account": "kubio0007",
+   "cpus": 16,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 2,
@@ -2002,6 +2016,7 @@
   },
   {
    "account": "kubio0007",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 1,
@@ -2033,6 +2048,7 @@
   },
   {
    "account": "kuex0120",
+   "cpus": 64,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 8,
@@ -2064,6 +2080,7 @@
   },
   {
    "account": "kurs0042",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": false,
    "gpus": 1,
@@ -2095,6 +2112,7 @@
   },
   {
    "account": "kuex0144",
+   "cpus": 8,
    "elapsed": "0:00",
    "eligible": true,
    "gpus": 1,
