@@ -10,7 +10,7 @@ MADAR_SSH_BIN=tests/fake_cluster/ssh MADAR_SSH_CONFIG= python3 server.py --brows
 ```
 
 样例集群：9 个 GPU 节点 × 8 张 H200，覆盖运行/空闲/维护(DRAIN)/离线(DOWN)/预留/受限分区/已预排期、
-CPU 不足导致的"缺 CPU"空闲卡、数组任务、不在 sprio 里的新任务、提交上限为 0 的账户、QoS、项目存储 `/dpc`。
+CPU 不足导致的"缺 CPU"空闲卡、4 个纯 CPU 节点（`cpu` 分区，任务在 `squeue_cpu.txt` / `sprio_cpu.txt`）、数组任务、不在 sprio 里的新任务、提交上限为 0 的账户、QoS、项目存储 `/dpc`。
 当前用户是 `100012345`（课题组账户 `kuex0095`）。
 
 模拟连接失败的主机名：`fail-auth`、`fail-dns`、`fail-refused`、`fail-timeout`、`fail-hostkey`、

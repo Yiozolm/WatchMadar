@@ -25,18 +25,22 @@ from datetime import datetime, timezone
 
 from . import history_db, platforms, remote, settings
 from .slurm import (
+    build_cpu_payload,
     build_priority_payload,
     build_qos_payload,
     is_valid_job_id,
     parse_assoc_limits,
     parse_job_inspect,
     parse_jobs,
+    parse_node_partitions,
     parse_nodes,
     parse_partitions,
     parse_priority_config,
     parse_sacct_history,
     parse_sprio,
     parse_sshare,
+    split_jobs_by_kind,
+    tag_job_ownership,
     to_int,
 )
 from .ssh import clean_login_name, reset_sessions, run_remote, transport_stats
@@ -112,6 +116,7 @@ def disconnected_payload(error: str = "") -> dict:
         "nodes": [],
         "gpus": [],
         "jobs": [],
+        "cpu": {"summary": {}, "partitions": [], "jobs": []},
         "storage": {
             "quota_tb": 0.0,
             "used_tb": 0.0,
@@ -161,6 +166,8 @@ _WATCH_STATE: dict = {
     "alerted_quotas": set(),
 }
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
+# CPU jobs, per state: running ones alone can exceed JOB_LIST_LIMIT and would push out every pending job.
+CPU_JOB_LIST_LIMIT = 500
 
 
 def _hydrate_persisted_du() -> None:
@@ -750,9 +757,12 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
     )
     all_jobs = parse_jobs(queue_raw, sprio_map=sprio_map, accounts_share=accounts_share, weights=weights)
     all_jobs.sort(key=lambda j: (0 if j["status"] == "RUNNING" else 1, -j.get("priority", 0), j["id"]))
-    active_jobs = sum(1 for job in all_jobs if job["status"] == "RUNNING")
-    queued_jobs = sum(1 for job in all_jobs if job["status"] in {"PENDING", "CONFIGURING"})
-    nodes, gpus = parse_nodes(nodes_raw, all_jobs, partitions_map)
+    # Everything below except the "cpu" payload is about the GPU partitions only.
+    node_partitions = parse_node_partitions(nodes_raw)
+    gpu_jobs, cpu_jobs = split_jobs_by_kind(all_jobs, node_partitions)
+    active_jobs = sum(1 for job in gpu_jobs if job["status"] == "RUNNING")
+    queued_jobs = sum(1 for job in gpu_jobs if job["status"] in {"PENDING", "CONFIGURING"})
+    nodes, gpus = parse_nodes(nodes_raw, gpu_jobs, partitions_map)
     if not nodes:
         raise RuntimeError("no GPU nodes were returned by Slurm")
     if need_static:
@@ -768,7 +778,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
     storage = _collect_storage(storage_raw, quota_raw=quota_raw, force_du=force_du)
     priority_payload = build_priority_payload(
         config=prio_config,
-        all_jobs=all_jobs,
+        all_jobs=gpu_jobs,
         accounts_share=accounts_share,
         user_rows=user_rows,
         ssh_user=storage.get("user", ""),
@@ -778,9 +788,17 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
     priority_payload["qos"] = build_qos_payload(qos_lines, my_qos_lines, sections["my_jobs"])
     # Cap the payload, but never drop the user's own or their group's jobs:
     # low-priority pending jobs sort past the cap on a busy queue.
-    jobs = all_jobs[:JOB_LIST_LIMIT] + [
-        job for job in all_jobs[JOB_LIST_LIMIT:] if job.get("is_mine") or job.get("is_group")
+    jobs = gpu_jobs[:JOB_LIST_LIMIT] + [
+        job for job in gpu_jobs[JOB_LIST_LIMIT:] if job.get("is_mine") or job.get("is_group")
     ]
+    group = priority_payload["group"]
+    tag_job_ownership(
+        cpu_jobs,
+        storage.get("user", ""),
+        set(group["accounts"]),
+        {member["user"] for member in group["members"]},
+    )
+    cpu_payload = build_cpu_payload(cpu_jobs, node_partitions, partitions_map, CPU_JOB_LIST_LIMIT)
     total_gpus = sum(node["total"] for node in nodes)
     allocated_gpus = sum(min(node["allocated"], node["total"]) for node in nodes)
     maintenance_gpus = sum(1 for gpu in gpus if gpu["status"] == "maintenance" and gpu.get("substatus") != "restricted")
@@ -831,6 +849,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         "nodes": nodes,
         "gpus": gpus,
         "jobs": jobs,
+        "cpu": cpu_payload,
         "storage": storage,
         "priority": priority_payload,
     }

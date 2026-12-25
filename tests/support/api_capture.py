@@ -9,8 +9,8 @@ golden files after an intended change of the API output:
 on time (timestamps, elapsed milliseconds) is normalized, so two runs of the
 same code produce identical files. The golden files were first recorded from
 the original single-file server.py (v1.0.0), and the restructured package
-reproduces them byte for byte. Since then only the hashes of the three web
-files changed (the WebKit zoom fix in web/app.js and web/styles.css).
+reproduced them byte for byte. Since then they were refreshed only for intended
+changes, such as new web files or the separate ``cpu`` part of /api/metrics.
 """
 
 from __future__ import annotations

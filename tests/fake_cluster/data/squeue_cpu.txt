@@ -1,0 +1,6 @@
+4816001|cfd-solver|100078901|cpu|N/A|1-03:20:11|RUNNING|cpu-[01-02]|None|3300|kubio0007|normal|3-00:00:00|2|192
+4816002|preprocess|100012345|cpu|N/A|2:15:40|RUNNING|cpu-01|None|4090|kuex0095|normal|12:00:00|1|32
+4816003|tokenize|100012346|cpu|N/A|5:30:00|RUNNING|cpu-04|None|4050|kuex0095|normal|1-00:00:00|1|32
+4816010|genome-map|100078901|cpu|N/A|0:00|PENDING||Priority|2442|kubio0007|normal|2-00:00:00|1|64
+4816011_[1-10%2]|param-sweep|100012345|cpu|N/A|0:00|PENDING||Resources|4120|kuex0095|normal|4:00:00|1|16
+4816012|post-proc|100034567|cpu|N/A|0:00|PENDING||Dependency|2830|kurs0042|normal|1:00:00|1|4

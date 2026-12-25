@@ -97,14 +97,16 @@ def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool 
     if need_quota is None:
         need_quota = need_init_fs
     # Run independent Slurm queries in parallel inside a single SSH round-trip.
+    # squeue and sprio list every partition the user can see; the collector tells
+    # GPU from CPU partitions by their nodes, so no partition name is fixed here.
     parts = [
         r'''madar_u=$(id -un 2>/dev/null); [ -n "$madar_u" ] || madar_u=$(whoami 2>/dev/null); '''
         r'''[ -n "$madar_u" ] || madar_u=${USER:-$LOGNAME}; '''
         r'''madar_d=$(mktemp -d /tmp/madar.XXXXXX 2>/dev/null || mktemp -d); '''
         r'''trap 'rm -rf "$madar_d"' EXIT INT TERM; '''
         r'''scontrol show node -o 2>/dev/null >"$madar_d/nodes" & '''
-        r'''squeue -h -p gpu,interactive -o "%i|%j|%u|%P|%b|%M|%T|%N|%r|%Q|%a|%q|%l|%D|%C" 2>/dev/null >"$madar_d/queue" & '''
-        r'''sprio -h -p gpu,interactive -o "%i|%Y|%A|%F|%J|%P|%Q|%N|%a|%f" 2>/dev/null >"$madar_d/sprio" & '''
+        r'''squeue -h -o "%i|%j|%u|%P|%b|%M|%T|%N|%r|%Q|%a|%q|%l|%D|%C" 2>/dev/null >"$madar_d/queue" & '''
+        r'''sprio -h -o "%i|%Y|%A|%F|%J|%P|%Q|%N|%a|%f" 2>/dev/null >"$madar_d/sprio" & '''
         r'''sshare -a -P -l 2>/dev/null >"$madar_d/sshare" & '''
         r'''squeue -h -u "$madar_u" -o "%q|%T" 2>/dev/null >"$madar_d/myjobs" & '''
     ]

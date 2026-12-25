@@ -22,6 +22,11 @@
   "uptime": "—",
   "util_history": []
  },
+ "cpu": {
+  "jobs": [],
+  "partitions": [],
+  "summary": {}
+ },
  "gpus": [],
  "jobs": [],
  "nodes": [],

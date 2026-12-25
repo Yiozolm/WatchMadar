@@ -140,7 +140,7 @@ class ClusterParsingTest(unittest.TestCase):
         self.assertEqual((nodes[0]["allocated"], nodes[0]["stranded_gpus"], nodes[0]["stranded_reason"]), (1, 7, "mem"))
 
     def test_allocated_gpus_without_a_visible_job(self):
-        # gpu-07's jobs run in a partition the dashboard does not list.
+        # No job in the queue output accounts for the GPUs allocated on gpu-07.
         owners = [gpu["process"] for gpu in self.gpus if gpu["node"] == "gpu-07" and gpu["status"] == "busy"]
         self.assertEqual(owners, ["Allocated by Slurm", "Allocated by Slurm"])
 
@@ -200,6 +200,85 @@ class ClusterParsingTest(unittest.TestCase):
         normal = rows[0]
         self.assertEqual((normal["available"], normal["my_running"], normal["my_submitted"]), (True, 1, 3))
         self.assertIsNone(normal["max_jobs_per_user"])
+
+
+class CpuQueueTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.partitions = slurm.parse_partitions(fixture("partitions.txt"))
+        cls.node_partitions = slurm.parse_node_partitions(fixture("nodes.txt"))
+        cls.sprio = slurm.parse_sprio(fixture("sprio.txt") + fixture("sprio_cpu.txt"))
+        cls.all_jobs = slurm.parse_jobs(fixture("squeue.txt") + fixture("squeue_cpu.txt"), sprio_map=cls.sprio)
+
+    def test_partition_kind_comes_from_its_nodes(self):
+        kinds = {name: part["kind"] for name, part in self.node_partitions.items()}
+        self.assertEqual(kinds, {"cpu": "cpu", "gpu": "gpu", "interactive": "gpu", "gpu-admin": "gpu"})
+
+    def test_cpu_partition_totals(self):
+        cpu = self.node_partitions["cpu"]
+        self.assertEqual(
+            (cpu["nodes_total"], cpu["nodes_full"], cpu["nodes_mixed"], cpu["nodes_idle"], cpu["nodes_unavailable"]),
+            (4, 1, 1, 1, 1),
+        )
+        # The 96 free cores of the draining cpu-04 are unavailable, its 32 busy ones still allocated.
+        self.assertEqual(
+            (cpu["cpu_total"], cpu["cpu_allocated"], cpu["cpu_idle"], cpu["cpu_unavailable"]),
+            (512, 256, 160, 96),
+        )
+        self.assertEqual([node["name"] for node in cpu["unavailable_nodes"]], ["cpu-04"])
+        self.assertEqual(cpu["unavailable_nodes"][0]["reason"], "Memory errors on DIMM 3")
+
+    def test_jobs_are_split_by_partition(self):
+        gpu_jobs, cpu_jobs = slurm.split_jobs_by_kind(self.all_jobs, self.node_partitions)
+        self.assertEqual({job["partition"] for job in cpu_jobs}, {"cpu"})
+        self.assertEqual({job["partition"] for job in gpu_jobs}, {"gpu", "interactive"})
+        # A CPU-only request inside a GPU partition still belongs to the GPU queue.
+        self.assertIn("4815960", [job["id"] for job in gpu_jobs])
+
+    def test_multi_partition_and_unknown_partition_jobs(self):
+        jobs = slurm.parse_jobs(
+            "1|a|u|cpu,gpu|N/A|0:00|PENDING||Priority|1|x|normal|1:00|1|4\n"
+            "2|b|u|gone|N/A|0:00|PENDING||Priority|1|x|normal|1:00|1|4\n"
+            "3|c|u|gone|gres/gpu:1|0:00|PENDING||Priority|1|x|normal|1:00|1|4\n"
+        )
+        gpu_jobs, cpu_jobs = slurm.split_jobs_by_kind(jobs, self.node_partitions)
+        self.assertEqual([job["id"] for job in gpu_jobs], ["1", "3"])
+        self.assertEqual([job["id"] for job in cpu_jobs], ["2"])
+
+    def test_cpu_payload_counts_and_limits(self):
+        _, cpu_jobs = slurm.split_jobs_by_kind(self.all_jobs, self.node_partitions)
+        slurm.tag_job_ownership(cpu_jobs, "100012345", {"kuex0095"}, {"100012345", "100012346"})
+        payload = slurm.build_cpu_payload(cpu_jobs, self.node_partitions, self.partitions, list_limit=1)
+        self.assertEqual(
+            payload["summary"],
+            {"total_jobs": 6, "running_jobs": 3, "running_cpus": 256, "pending_jobs": 3, "pending_cpus": 100},
+        )
+        # pending_cpus: 64 + 16 cores x 2 tasks (the array is throttled with %2) + 4.
+        # Per state: the first job, plus every own/group job; the counts above still cover all six.
+        self.assertEqual([job["id"] for job in payload["jobs"]], ["4816001", "4816002", "4816003", "4816010", "4816011_[1-10%2]"])
+        self.assertEqual([part["name"] for part in payload["partitions"]], ["cpu"])
+        part = payload["partitions"][0]
+        self.assertEqual((part["max_time"], part["running_jobs"], part["pending_jobs"], part["pending_cpus"]), ("5-00:00:00", 3, 3, 100))
+
+    def test_ownership_tags(self):
+        jobs = slurm.parse_jobs(fixture("squeue_cpu.txt"))
+        slurm.tag_job_ownership(jobs, "100012345", {"kuex0095"}, set())
+        tags = {job["id"]: (job["is_mine"], job["is_group"], job["is_teammate"]) for job in jobs}
+        self.assertEqual(tags["4816002"], (True, True, False))
+        self.assertEqual(tags["4816003"], (False, True, True))
+        self.assertEqual(tags["4816001"], (False, False, False))
+        slurm.tag_job_ownership(jobs, "", set(), set())
+        self.assertFalse(any(job["is_mine"] or job["is_group"] for job in jobs))
+
+    def test_nice_is_part_of_the_priority_breakdown(self):
+        by_id = {job["id"]: job for job in self.all_jobs}
+        job = by_id["4816010"]
+        breakdown = job["prio_breakdown"]
+        self.assertEqual(breakdown["nice"], 900)
+        self.assertEqual(
+            breakdown["fairshare"] + breakdown["partition"] + breakdown["age"] - breakdown["nice"], job["priority"]
+        )
+        self.assertNotIn("nice", by_id["4816011_[1-10%2]"]["prio_breakdown"])
 
 
 class StorageTest(unittest.TestCase):
@@ -485,6 +564,8 @@ class RemoteCommandTest(unittest.TestCase):
         self.assertIn("__MADAR_QUOTA__", quota_only)
         self.assertIn("show partition", full)
         self.assertIn('"%i|%j|%u|%P|%b|%M|%T|%N|%r|%Q|%a|%q|%l|%D|%C"', lean)
+        # No partition filter: CPU partitions are part of the queue, whatever their names.
+        self.assertNotIn(" -p ", lean)
         self.assertIn("__MADAR_ASSOC__", full)
         self.assertIn("__MADAR_MYQOS__", full)
         self.assertIn("__MADAR_STORAGE__", full)

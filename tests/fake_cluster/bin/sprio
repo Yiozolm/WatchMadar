@@ -1,2 +1,3 @@
 #!/usr/bin/env bash
-cat "${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}/sprio.txt"
+D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
+cat "$D/sprio.txt" "$D/sprio_cpu.txt"

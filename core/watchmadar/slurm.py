@@ -648,6 +648,19 @@ def parse_jobs(
             if status == "RUNNING" and elapsed_s is not None and limit_s is not None
             else None
         )
+        prio_breakdown = {
+            "fairshare": fs_pts,
+            "partition": part_pts,
+            "age": age_pts,
+            "qos": qos_pts,
+            "jobsize": js_pts,
+            "fairshare_norm": round(fs_norm, 6),
+            "age_norm": round(age_norm, 6),
+            "in_sprio": in_sprio,
+        }
+        # Slurm subtracts the nice value from the sum of the factors.
+        if sp and sp["nice"]:
+            prio_breakdown["nice"] = sp["nice"]
         jobs.append({
             "id": job_id,
             "name": name,
@@ -666,18 +679,37 @@ def parse_jobs(
             "reason": reason,
             "priority": prio_val,
             "eligible": eligible,
-            "prio_breakdown": {
-                "fairshare": fs_pts,
-                "partition": part_pts,
-                "age": age_pts,
-                "qos": qos_pts,
-                "jobsize": js_pts,
-                "fairshare_norm": round(fs_norm, 6),
-                "age_norm": round(age_norm, 6),
-                "in_sprio": in_sprio,
-            },
+            "prio_breakdown": prio_breakdown,
         })
     return jobs
+
+
+def split_jobs_by_kind(jobs: list[dict], node_partitions: dict[str, dict]) -> tuple[list[dict], list[dict]]:
+    """Split jobs into ``(gpu_jobs, cpu_jobs)`` by the partition they are in.
+
+    A pending job may name several partitions; one GPU partition among them
+    makes it a GPU job. Without node data for its partition, the request decides.
+    """
+    gpu_jobs: list[dict] = []
+    cpu_jobs: list[dict] = []
+    for job in jobs:
+        kinds = {node_partitions[p]["kind"] for p in job["partition"].split(",") if p in node_partitions}
+        is_gpu = "gpu" in kinds if kinds else job["gpus"] > 0
+        (gpu_jobs if is_gpu else cpu_jobs).append(job)
+    return gpu_jobs, cpu_jobs
+
+
+def tag_job_ownership(jobs: list[dict], ssh_user: str, group_accounts: set[str], member_users: set[str]) -> None:
+    """Set ``is_mine`` / ``is_group`` / ``is_teammate`` on every job."""
+    # An unknown login name must match nothing, not jobs with an empty owner.
+    group_users = set(member_users) | ({ssh_user} if ssh_user else set())
+    group_users |= {job["owner"] for job in jobs if job.get("account") in group_accounts and job.get("owner")}
+    for job in jobs:
+        is_mine = bool(ssh_user) and job["owner"] == ssh_user
+        is_group = (job.get("account") in group_accounts) or (job["owner"] in group_users)
+        job["is_mine"] = is_mine
+        job["is_group"] = is_group
+        job["is_teammate"] = is_group and not is_mine
 
 
 def parse_partitions(raw: str) -> dict[str, dict]:
@@ -765,17 +797,8 @@ def build_priority_payload(
     my_group_acct_set = set(my_group_accounts)
 
     group_member_rows = [r for r in user_rows if r["account"] in my_group_acct_set]
-    group_member_users = {r["user"] for r in group_member_rows if r["user"]} | ({ssh_user} if ssh_user else set())
-    for job in all_jobs:
-        if job.get("account") in my_group_acct_set and job.get("owner"):
-            group_member_users.add(job["owner"])
-
-    for job in all_jobs:
-        is_mine = bool(ssh_user) and job["owner"] == ssh_user
-        is_group = (job.get("account") in my_group_acct_set) or (job["owner"] in group_member_users)
-        job["is_mine"] = is_mine
-        job["is_group"] = is_group
-        job["is_teammate"] = is_group and not is_mine
+    group_member_users = {r["user"] for r in group_member_rows if r["user"]}
+    tag_job_ownership(all_jobs, ssh_user, my_group_acct_set, group_member_users)
 
     group_members: list[dict] = []
     seen_members: set[tuple[str, str]] = set()
@@ -1097,6 +1120,125 @@ def classify_node_state(
     }
 
 
+def _node_partition_names(fields: dict[str, str]) -> list[str]:
+    return [p.strip() for p in fields.get("Partitions", "").split(",") if p.strip()]
+
+
+def _node_cpu_mem(fields: dict[str, str]) -> tuple[int, int, int, int]:
+    """``(cpu_total, cpu_allocated, mem_total_mb, mem_allocated_mb)`` of one ``scontrol show node`` record."""
+    cfg_tres = fields.get("CfgTRES", "")
+    alloc_tres = fields.get("AllocTRES", "")
+    cpu_total = _cpu_count_from_tres(cfg_tres)
+    cpu_allocated = min(_cpu_count_from_tres(alloc_tres), cpu_total)
+    mem_total_mb = to_int(fields.get("RealMemory"), 0) or _mem_mb_from_tres(cfg_tres)
+    mem_alloc_raw = to_int(fields.get("AllocMem"), 0) or _mem_mb_from_tres(alloc_tres)
+    mem_alloc_mb = min(mem_alloc_raw, mem_total_mb) if mem_total_mb else mem_alloc_raw
+    return cpu_total, cpu_allocated, mem_total_mb, mem_alloc_mb
+
+
+def parse_node_partitions(raw: str) -> dict[str, dict]:
+    """Per-partition totals of nodes, cores and memory from ``scontrol show node``.
+
+    ``kind`` is ``"gpu"`` when at least one of the partition's nodes has a GPU,
+    otherwise ``"cpu"``. Free cores on nodes that take no new jobs count as
+    unavailable instead of idle, like the "other" column of ``sinfo -o %C``.
+    """
+    totals: dict[str, dict] = {}
+    for line in raw.splitlines():
+        fields = parse_kv_line(line)
+        names = _node_partition_names(fields)
+        if not names:
+            continue
+        has_gpu = "gpu" in fields.get("Gres", "").lower()
+        cpu_total, cpu_allocated, mem_total_mb, mem_alloc_mb = _node_cpu_mem(fields)
+        # Without partitions, so a restricted partition does not hide the node's own state.
+        state_info = classify_node_state(fields.get("State", ""), fields.get("Reason", ""))
+        available = state_info["mode"] == "normal"
+        if not available:
+            node_group = "nodes_unavailable"
+        elif cpu_total and cpu_allocated >= cpu_total:
+            node_group = "nodes_full"
+        elif cpu_allocated:
+            node_group = "nodes_mixed"
+        else:
+            node_group = "nodes_idle"
+        for name in names:
+            part = totals.setdefault(name, {
+                "name": name, "kind": "cpu",
+                "nodes_total": 0, "nodes_full": 0, "nodes_mixed": 0, "nodes_idle": 0, "nodes_unavailable": 0,
+                "cpu_total": 0, "cpu_allocated": 0, "cpu_idle": 0, "cpu_unavailable": 0,
+                "mem_total_mb": 0, "mem_allocated_mb": 0,
+                "unavailable_nodes": [],
+            })
+            if has_gpu:
+                part["kind"] = "gpu"
+            part["nodes_total"] += 1
+            part[node_group] += 1
+            part["cpu_total"] += cpu_total
+            part["cpu_allocated"] += cpu_allocated
+            part["cpu_idle" if available else "cpu_unavailable"] += cpu_total - cpu_allocated
+            part["mem_total_mb"] += mem_total_mb
+            part["mem_allocated_mb"] += mem_alloc_mb
+            if not available:
+                part["unavailable_nodes"].append({
+                    "name": fields.get("NodeName", "unknown"),
+                    "state": fields.get("State", "").upper(),
+                    "reason": state_info["reason_short"],
+                })
+    return totals
+
+
+def build_cpu_payload(
+    cpu_jobs: list[dict],
+    node_partitions: dict[str, dict],
+    partitions_map: dict[str, dict],
+    list_limit: int,
+) -> dict:
+    """The CPU-only side of the queue: partition totals, job counts and the job list.
+
+    Kept apart from the GPU ``jobs`` so GPU statistics, the priority ladder and
+    the tray are unaffected. The list holds at most ``list_limit`` running and
+    ``list_limit`` pending jobs plus all own/group jobs; the counts cover all jobs.
+    """
+    running = [job for job in cpu_jobs if job["status"] == "RUNNING"]
+    pending = [job for job in cpu_jobs if job["status"] != "RUNNING"]
+    partitions = []
+    for name, totals in node_partitions.items():
+        if totals["kind"] != "cpu":
+            continue
+        info = partitions_map.get(name, {})
+        part_pending = [job for job in pending if name in job["partition"].split(",")]
+        row = {key: value for key, value in totals.items() if key not in {"kind", "mem_total_mb", "mem_allocated_mb"}}
+        row.update({
+            "mem_total_gb": round(totals["mem_total_mb"] / 1024.0, 1),
+            "mem_allocated_gb": round(totals["mem_allocated_mb"] / 1024.0, 1),
+            "max_time": info.get("max_time", ""),
+            "restricted": info.get("restricted", False),
+            "running_jobs": sum(1 for job in running if job["partition"] == name),
+            "pending_jobs": len(part_pending),
+            "pending_cpus": sum(job["cpus"] * job["task_count"] for job in part_pending),
+        })
+        partitions.append(row)
+    partitions.sort(key=lambda part: (-part["cpu_total"], part["name"]))
+    listed = [
+        job
+        for group in (running, pending)
+        for index, job in enumerate(group)
+        if index < list_limit or job.get("is_mine") or job.get("is_group")
+    ]
+    return {
+        "summary": {
+            "total_jobs": len(cpu_jobs),
+            "running_jobs": len(running),
+            "running_cpus": sum(job["cpus"] for job in running),
+            "pending_jobs": len(pending),
+            "pending_cpus": sum(job["cpus"] * job["task_count"] for job in pending),
+        },
+        "partitions": partitions,
+        "jobs": listed,
+    }
+
+
 def parse_nodes(
     raw: str,
     jobs: list[dict],
@@ -1124,19 +1266,15 @@ def parse_nodes(
         alloc_tres = fields.get("AllocTRES", "")
         total = _gpu_count_from_tres(cfg_tres) or _gpu_count_from_gres(gres)
         allocated = _gpu_count_from_tres(alloc_tres)
-        cpu_total = _cpu_count_from_tres(cfg_tres)
-        cpu_allocated = min(_cpu_count_from_tres(alloc_tres), cpu_total)
+        cpu_total, cpu_allocated, mem_total_mb, mem_alloc_mb = _node_cpu_mem(fields)
         cpu_free = cpu_total - cpu_allocated
-        mem_total_mb = to_int(fields.get("RealMemory"), 0) or _mem_mb_from_tres(cfg_tres)
-        mem_alloc_raw = to_int(fields.get("AllocMem"), 0) or _mem_mb_from_tres(alloc_tres)
-        mem_alloc_mb = min(mem_alloc_raw, mem_total_mb) if mem_total_mb else mem_alloc_raw
         mem_free_mb = max(mem_total_mb - mem_alloc_mb, 0)
         mem_total_gb = round(mem_total_mb / 1024.0, 1) if mem_total_mb else 0.0
         mem_alloc_gb = round(mem_alloc_mb / 1024.0, 1) if mem_total_mb else 0.0
         mem_free_gb = round(mem_free_mb / 1024.0, 1) if mem_total_mb else 0.0
         state = fields.get("State", "").upper()
         reason = fields.get("Reason", "")
-        node_partitions = [p.strip() for p in fields.get("Partitions", "").split(",") if p.strip()]
+        node_partitions = _node_partition_names(fields)
         state_info = classify_node_state(state, reason, node_partitions, partitions_map)
         node_jobs = jobs_by_node.get(node_name, [])
         allocated_jobs: list[dict] = []
