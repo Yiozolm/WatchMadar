@@ -388,6 +388,16 @@ body.light .project-my-tag.scanning { background:rgba(24,100,217,.08); border-co
 /* v1.5 Jobs Mode Bar, History Post-mortem, Smart Command Builder & Log Inspector Drawer */
 .jobs-mode-bar { display:flex; justify-content:space-between; align-items:center; gap:10px 16px; flex-wrap:wrap; margin-bottom:14px; }
 .jobs-mode-tabs button { padding:7px 14px; font-size:11.5px; font-weight:500; }
+#jobScopeTabs button { padding:7px 12px; font-size:11.5px; font-weight:500; }
+#jobScopeTabs[hidden], #cpuPartitionsPanel[hidden] { display:none; }
+#jobsModeHint { margin-left:auto; }
+#jobsSection[data-scope="cpu"] :is(th,td):nth-child(5) { display:none; }
+#jobsSection:not([data-scope="gpu"]) .cell-clip { display:inline-block; max-width:130px; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom; }
+#jobsSection:not([data-scope="gpu"]) .cell-clip.node { max-width:110px; }
+.cpu-partition { margin-top:14px; }
+.cpu-partition .overview-kpi-grid { margin-bottom:10px; }
+.cpu-partition-head { display:flex; justify-content:space-between; align-items:baseline; gap:6px 12px; flex-wrap:wrap; margin-bottom:8px; font-size:11px; color:var(--muted); }
+.cpu-partition-head strong { font:600 14px "Space Grotesk",sans-serif; color:var(--text); margin-right:8px; }
 .compact-select { height:29px; padding:0 9px; border-radius:8px; border:1px solid var(--border); background:#0a1926; color:var(--text); font:inherit; font-size:11px; outline:none; cursor:pointer; }
 .compact-select:focus { border-color:var(--green); }
 .history-kpi-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:14px 0 4px; }

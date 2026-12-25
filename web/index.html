@@ -475,7 +475,7 @@
             <article class="stat-card accent-purple">
               <div class="stat-top"><span data-i18n="jobs.cardTotal">队列总任务数</span><span class="stat-icon">≡</span></div>
               <div class="stat-value"><strong id="jobPageTotal">—</strong><small> jobs</small></div>
-              <div class="stat-foot"><span class="trend neutral">gpu / interactive</span><span data-i18n="jobs.footSlurmQueue">Slurm 队列</span></div>
+              <div class="stat-foot"><span class="trend neutral" id="jobPagePartitions">gpu / interactive</span><span data-i18n="jobs.footSlurmQueue">Slurm 队列</span></div>
             </article>
             <article class="stat-card accent-green">
               <div class="stat-top"><span data-i18n="jobs.cardRunning">运行中 (RUNNING)</span><span class="stat-icon">⌁</span></div>
@@ -500,10 +500,28 @@
               <button type="button" data-jobs-mode="history" data-i18n="jobs.tabHistory">近期历史与效率复盘 (sacct)</button>
               <button type="button" data-jobs-mode="builder" data-i18n="jobs.tabBuilder">⚡ 防搁浅提交命令生成</button>
             </div>
+            <div class="segmented" id="jobScopeTabs" hidden>
+              <button type="button" class="selected" data-job-scope="gpu">GPU 队列</button>
+              <button type="button" data-job-scope="cpu">CPU 队列</button>
+              <button type="button" data-job-scope="all">全部</button>
+            </div>
             <span class="small-muted" id="jobsModeHint" data-i18n="jobs.modeHintLive">点击「我的任务」行可查看详细配置与实时训练日志尾部</span>
           </div>
 
           <div id="jobsLivePane">
+          <article class="panel node-cards-panel" id="cpuPartitionsPanel" hidden>
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">COMPUTE / CPU-ONLY PARTITIONS</p>
+                <h2 data-i18n="jobs.cpuPanelTitle">CPU 分区概况</h2>
+              </div>
+              <div class="panel-tools">
+                <span class="small-muted" data-i18n="jobs.cpuPanelNote">按分区汇总核心、内存与节点状态 · 维护或离线节点的空闲核不计入可用</span>
+              </div>
+            </div>
+            <div id="cpuPartitionList"></div>
+          </article>
+
           <article class="panel node-cards-panel group-members-panel" id="groupMembersPanel">
             <div class="panel-head">
               <div>
@@ -520,7 +538,7 @@
             <div class="node-detail-grid group-members-grid" id="groupMembersGrid"></div>
           </article>
 
-          <article class="panel jobs-panel" id="jobsSection">
+          <article class="panel jobs-panel" id="jobsSection" data-scope="gpu">
             <div class="panel-head">
               <div>
                 <p class="eyebrow">SCHEDULER / SLURM QUEUE</p>
@@ -558,7 +576,7 @@
               </table>
             </div>
             <div class="panel-foot">
-              <span><span data-i18n="jobs.showingPrefix">显示</span> <b id="jobsShownCount">0</b> / <b id="jobsTotalCount">0</b> <span data-i18n="jobs.showingSuffix">个任务</span></span>
+              <span><span data-i18n="jobs.showingPrefix">显示</span> <b id="jobsShownCount">0</b> / <b id="jobsTotalCount">0</b> <span data-i18n="jobs.showingSuffix">个任务</span> <span id="jobsTruncNote"></span></span>
               <button class="text-button" data-view="overview" data-i18n-html="common.backToOverview"><span>←</span> 返回总览首页</button>
             </div>
           </article>

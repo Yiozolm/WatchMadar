@@ -13,6 +13,7 @@ const state = {
   gpuFilter: "all",
   selectedNode: "all",
   jobFilter: "all",
+  jobScope: "gpu",
   selectedMember: "all",
   jobSearch: "",
   ladderFilter: "all",
@@ -195,6 +196,8 @@ const I18N_EN = {
   "jobs.footWaitReason": "Waiting for resources / priority",
   "jobs.footQueued": "In queue",
   "jobs.cardMineGroup": "My / Group Jobs",
+  "jobs.cpuPanelTitle": "CPU Partitions",
+  "jobs.cpuPanelNote": "Cores, memory and node states per partition · Free cores on drained or offline nodes are not counted as available",
   "jobs.groupPanelTitle": "Research Group Tasks & FairShare Breakdown",
   "jobs.groupShareNote": "Teammates share group FairShare · Click a member card to filter queue",
   "jobs.chipGroupAll": "All Group",
@@ -565,8 +568,8 @@ const VIEW_META = {
     headingHtml: () => t("Slurm 任务队列", "Slurm Job Queue"),
     subtitle: () =>
       t(
-        "实时追踪集群运行中与排队中的 GPU 及交互式计算任务，并查看各作业的优先级构成。",
-        "Track running and queued GPU & interactive jobs in real time with priority factor breakdowns."
+        "实时追踪集群运行中与排队中的 GPU、交互式及 CPU 计算任务，并查看各作业的优先级构成。",
+        "Track running and queued GPU, interactive & CPU jobs in real time with priority factor breakdowns."
       ),
   },
   priority: {
@@ -1088,6 +1091,7 @@ const DISCONNECTED_DATA = {
   nodes: [],
   gpus: [],
   jobs: [],
+  cpu: { summary: {}, partitions: [], jobs: [] },
   storage: { quota_tb: 0, used_tb: 0, paths: [], subdirs: [], users: [] },
   priority: { config: {}, summary: {}, user_accounts: [], accounts: [], queue_groups: [] },
 };
@@ -2475,12 +2479,14 @@ function renderJobRowHtml(job, sshUser = "") {
           : `运行节点: ${job.node}`
         : "";
   const targetNode = firstNodeFromList(job.node);
+  // Only GPU nodes have a detail page to jump to.
+  const canJump = targetNode && getNodesList().some((n) => n.name === targetNode);
   const nodeCell = job.node
-    ? targetNode
+    ? canJump
       ? `<span class="owner-link" data-jump-node="${escapeHtml(targetNode)}" title="${escapeHtml(
           isEn() ? `Click to inspect node ${targetNode}` : `点击查看节点 ${targetNode} 的单卡详情`
         )}">${escapeHtml(job.node)}</span>`
-      : escapeHtml(job.node)
+      : `<span class="cell-clip node" title="${escapeHtml(job.node)}">${escapeHtml(job.node)}</span>`
     : `<span style="color:var(--muted-2)">—</span>`;
   const acctHtml = job.account ? `<span class="acct-tag">${escapeHtml(job.account)}</span>` : "";
   const relationHtml = isMine
@@ -2495,9 +2501,13 @@ function renderJobRowHtml(job, sshUser = "") {
   const fsPct = Math.min((bd.fairshare / cap) * 100, 100);
   const partPct = Math.min((bd.partition / cap) * 100, 100 - fsPct);
   const agePct = Math.min((bd.age / cap) * 100, Math.max(100 - fsPct - partPct, 0));
+  // Slurm subtracts the nice value the user set with --nice.
+  const nice = Number(bd.nice) || 0;
+  const niceShort = nice ? `${nice > 0 ? "−" : "+"}${Math.abs(nice)}` : "";
+  const niceLong = nice ? ` ${nice > 0 ? "−" : "+"} Nice ${Math.abs(nice)}` : "";
   const prioTooltip = isEn()
-    ? `Total Priority ${prio} = FairShare ${bd.fairshare} + Partition ${bd.partition} + Age ${bd.age}`
-    : `总优先级 ${prio} = 公平份额(FairShare) ${bd.fairshare} + 分区(Partition) ${bd.partition} + 排队时长(Age) ${bd.age}`;
+    ? `Total Priority ${prio} = FairShare ${bd.fairshare} + Partition ${bd.partition} + Age ${bd.age}${niceLong}`
+    : `总优先级 ${prio} = 公平份额(FairShare) ${bd.fairshare} + 分区(Partition) ${bd.partition} + 排队时长(Age) ${bd.age}${niceLong}`;
   const ownerTitle = isEn() ? `Click to filter jobs by ${job.owner}` : `点击只看 ${job.owner} 的任务`;
   const remLabel = job.status === "RUNNING" ? formatRemainingShort(job.remaining_seconds) : "";
   const remHtml = remLabel
@@ -2540,7 +2550,7 @@ function renderJobRowHtml(job, sshUser = "") {
       : "";
 
   return `<tr ${rowCls} ${rowStyle}>
-    <td>${escapeHtml(job.name)}<span class="job-id">${escapeHtml(job.id)}${inspectBtn}</span></td>
+    <td><span class="cell-clip" title="${escapeHtml(job.name)}">${escapeHtml(job.name)}</span><span class="job-id">${escapeHtml(job.id)}${inspectBtn}</span></td>
     <td class="owner"><span class="owner-link" data-select-member="${escapeHtml(job.owner)}" title="${escapeHtml(ownerTitle)}">${escapeHtml(job.owner)}</span>${acctHtml}${relationHtml}</td>
     <td>${escapeHtml(job.partition)}</td>
     <td>${nodeCell}</td>
@@ -2548,7 +2558,7 @@ function renderJobRowHtml(job, sshUser = "") {
     <td>${cpuCell}</td>
     <td title="${escapeHtml(prioTooltip)}">
       <div class="prio-cell-wrap">
-        <div class="prio-cell-top"><strong>${prio}</strong><small>${bd.fairshare}+${bd.partition}+${bd.age}</small></div>
+        <div class="prio-cell-top"><strong>${prio}</strong><small>${bd.fairshare}+${bd.partition}+${bd.age}${niceShort}</small></div>
         <div class="prio-mini-track">
           <span class="ladder-seg fs" style="width:${fsPct.toFixed(1)}%"></span>
           <span class="ladder-seg part" style="width:${partPct.toFixed(1)}%"></span>
@@ -2570,10 +2580,169 @@ function syncJobFilterButtons() {
   $("#clearMemberFilterBtn")?.classList.toggle("selected", state.jobFilter === "all" && state.selectedMember === "all");
 }
 
+// The queue page covers the GPU partitions (default), the CPU-only ones, or both.
+// Data from before the CPU queue was collected (old snapshots) only has the GPU part.
+function hasCpuQueue() {
+  const cpu = state.data?.cpu;
+  return Boolean(hasRenderableData() && (cpu?.partitions?.length || cpu?.jobs?.length));
+}
+
+const getJobScope = () => (hasCpuQueue() ? state.jobScope : "gpu");
+
+function getScopedJobs() {
+  const scope = getJobScope();
+  const gpuJobs = state.data?.jobs || [];
+  const cpuJobs = state.data?.cpu?.jobs || [];
+  if (scope === "gpu") return gpuJobs;
+  if (scope === "cpu") return cpuJobs;
+  const pendingLast = (j) => (j.status === "RUNNING" ? 0 : 1);
+  return [...gpuJobs, ...cpuJobs].sort((a, b) => pendingLast(a) - pendingLast(b) || b.priority - a.priority);
+}
+
+// Totals of the current scope. CPU numbers come from the server's counts,
+// because a long CPU job list is sent truncated.
+function getQueueTotals() {
+  const scope = getJobScope();
+  const totals = { total: 0, running: 0, pending: 0, runningCpus: 0 };
+  if (scope !== "cpu") {
+    const jobs = state.data?.jobs || [];
+    const running = jobs.filter((j) => j.status === "RUNNING");
+    totals.total += jobs.length;
+    totals.running += running.length;
+    totals.pending += jobs.length - running.length;
+    totals.runningCpus += sumJobs(running, "cpus");
+  }
+  if (scope !== "gpu") {
+    const summary = state.data?.cpu?.summary || {};
+    totals.total += Number(summary.total_jobs) || 0;
+    totals.running += Number(summary.running_jobs) || 0;
+    totals.pending += Number(summary.pending_jobs) || 0;
+    totals.runningCpus += Number(summary.running_cpus) || 0;
+  }
+  return totals;
+}
+
+const sumJobs = (jobs, field) => jobs.reduce((acc, j) => acc + (Number(j[field]) || 0) * (Number(j.task_count) || 1), 0);
+
+// Job counts and requested resources of a group of jobs (a member, the teammates, …).
+function jobStats(jobs) {
+  const running = jobs.filter((j) => j.status === "RUNNING");
+  const pending = jobs.filter((j) => j.status !== "RUNNING");
+  return {
+    running_jobs: running.length,
+    running_gpus: sumJobs(running, "gpus"),
+    running_cpus: sumJobs(running, "cpus"),
+    pending_jobs: pending.reduce((acc, j) => acc + (Number(j.task_count) || 1), 0),
+    pending_gpus: sumJobs(pending, "gpus"),
+    pending_cpus: sumJobs(pending, "cpus"),
+  };
+}
+
+// "4 GPUs", "128 cores" or both, matching what the current scope is about.
+function scopeAmount(gpus, cpus) {
+  const scope = getJobScope();
+  const gpuText = isEn() ? `${gpus} GPUs` : `${gpus}卡`;
+  const cpuText = isEn() ? `${cpus.toLocaleString()} cores` : `${cpus.toLocaleString()}核`;
+  return scope === "gpu" ? gpuText : scope === "cpu" ? cpuText : `${gpuText} · ${cpuText}`;
+}
+
+function syncJobScopeTabs() {
+  const tabs = $("#jobScopeTabs");
+  if (!tabs) return;
+  tabs.hidden = state.jobsMode !== "live" || !hasCpuQueue();
+  const scope = getJobScope();
+  $("#jobsSection").dataset.scope = scope;
+  const gpuCount = (state.data?.jobs || []).length;
+  const cpuCount = Number(state.data?.cpu?.summary?.total_jobs) || 0;
+  const labels = {
+    gpu: t(`GPU 队列 ${gpuCount}`, `GPU Queue ${gpuCount}`),
+    cpu: t(`CPU 队列 ${cpuCount}`, `CPU Queue ${cpuCount}`),
+    all: t(`全部 ${gpuCount + cpuCount}`, `All ${gpuCount + cpuCount}`),
+  };
+  $$("#jobScopeTabs button").forEach((btn) => {
+    btn.textContent = labels[btn.dataset.jobScope];
+    btn.classList.toggle("selected", btn.dataset.jobScope === scope);
+  });
+}
+
+function scopePartitionNames() {
+  const scope = getJobScope();
+  const gpuParts = [...new Set((state.data?.nodes || []).flatMap((n) => n.partitions || []))];
+  const cpuParts = (state.data?.cpu?.partitions || []).map((p) => p.name);
+  return scope === "gpu" ? gpuParts : scope === "cpu" ? cpuParts : [...gpuParts, ...cpuParts];
+}
+
+function renderCpuPartitions() {
+  const panel = $("#cpuPartitionsPanel");
+  if (!panel) return;
+  const partitions = state.data?.cpu?.partitions || [];
+  panel.hidden = getJobScope() === "gpu" || !partitions.length;
+  if (panel.hidden) return;
+  const num = (value) => (Number(value) || 0).toLocaleString();
+  $("#cpuPartitionList").innerHTML = partitions
+    .map((p) => {
+      const total = Number(p.cpu_total) || 0;
+      const pct = (value) => (total ? ((Number(value) || 0) / total) * 100 : 0).toFixed(1);
+      const downNodes = p.unavailable_nodes || [];
+      const downTitle = downNodes.map((n) => `${n.name} (${n.state}): ${localizeBackendText(n.reason)}`).join("\n");
+      const limitText = p.max_time ? t(`时限 ${p.max_time}`, `Limit ${p.max_time}`) : "";
+      return `<div class="cpu-partition">
+        <div class="cpu-partition-head">
+          <span><strong>${escapeHtml(p.name)}</strong>${escapeHtml(limitText)}${p.restricted ? ` · ${t("受限分区", "Restricted")}` : ""}</span>
+          <span>${
+            isEn()
+              ? `${num(p.cpu_allocated)} / ${num(total)} cores allocated (${pct(p.cpu_allocated)}%)`
+              : `${num(p.cpu_allocated)} / ${num(total)} 核已分配 (${pct(p.cpu_allocated)}%)`
+          }</span>
+        </div>
+        <div class="gpu-stack-bar">
+          <span class="stack-seg busy" style="width:${pct(p.cpu_allocated)}%"></span>
+          <span class="stack-seg idle" style="width:${pct(p.cpu_idle)}%"></span>
+          <span class="stack-seg maint" style="width:${pct(p.cpu_unavailable)}%"></span>
+        </div>
+        <div class="overview-kpi-grid">
+          <div class="mini-kpi green">
+            <span class="mini-kpi-label">${t("已分配核心", "Allocated Cores")}</span>
+            <strong>${num(p.cpu_allocated)}</strong>
+            <small>${isEn() ? `${num(p.running_jobs)} running jobs` : `${num(p.running_jobs)} 个任务运行中`}</small>
+          </div>
+          <div class="mini-kpi blue">
+            <span class="mini-kpi-label">${t("空闲可用核心", "Available Cores")}</span>
+            <strong>${num(p.cpu_idle)}</strong>
+            <small>${isEn() ? `${num(p.nodes_idle)} fully idle nodes` : `整节点空闲 ${num(p.nodes_idle)} 个`}</small>
+          </div>
+          <div class="mini-kpi purple">
+            <span class="mini-kpi-label">${t("排队申请核心", "Pending Core Demand")}</span>
+            <strong>${num(p.pending_cpus)}</strong>
+            <small>${isEn() ? `${num(p.pending_jobs)} pending jobs` : `${num(p.pending_jobs)} 个任务排队中`}</small>
+          </div>
+          <div class="mini-kpi orange" title="${escapeHtml(downTitle)}">
+            <span class="mini-kpi-label">${t("不可用核心", "Unavailable Cores")}</span>
+            <strong>${num(p.cpu_unavailable)}</strong>
+            <small>${isEn() ? `${num(p.nodes_unavailable)} nodes drained / down` : `${num(p.nodes_unavailable)} 个节点维护 / 离线`}</small>
+          </div>
+        </div>
+        <div class="legend">
+          <span>${t("节点", "Nodes")} <b>${num(p.nodes_total)}</b></span>
+          <span>${t("满载", "Full")} <b>${num(p.nodes_full)}</b></span>
+          <span>${t("部分占用", "Mixed")} <b>${num(p.nodes_mixed)}</b></span>
+          <span>${t("空闲", "Idle")} <b>${num(p.nodes_idle)}</b></span>
+          <span>${t("维护 / 离线", "Drained / Down")} <b>${num(p.nodes_unavailable)}</b></span>
+          <span>${t("内存已分配", "Memory allocated")} <b>${escapeHtml(formatSizeText(p.mem_allocated_gb))} / ${escapeHtml(formatSizeText(p.mem_total_gb))}</b></span>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
 function renderJobsPage() {
-  const { cluster, jobs = [], storage, priority } = state.data;
+  const { cluster, storage, priority } = state.data;
+  const jobs = getScopedJobs();
+  const scope = getJobScope();
   const isLive = hasRenderableData();
   const disconnText = t("未连接", "Disconnected");
+  syncJobScopeTabs();
+  renderCpuPartitions();
   if (!isLive) {
     $("#jobPageTotal").textContent = "—";
     $("#jobPageRunning").textContent = "—";
@@ -2588,48 +2757,73 @@ function renderJobsPage() {
     $("#groupMembersGrid").innerHTML = `<div class="empty-state">${t("未连接服务器，暂无同组人员数据", "Disconnected from server. No research group member data available.")}</div>`;
     $("#jobsShownCount").textContent = "0";
     $("#jobsTotalCount").textContent = "0";
+    $("#jobsTruncNote").textContent = "";
     $("#jobsTable").innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("未连接服务器，暂无任务队列数据", "Disconnected from server. No job queue data available.")}</td></tr>`;
     return;
   }
 
   const sshUser = storage?.user || "";
   const groupInfo = priority?.group || {};
-  const members = groupInfo.members || [];
+  const totals = getQueueTotals();
   const runningJobs = jobs.filter((j) => j.status === "RUNNING");
-  const pendingJobs = jobs.filter((j) => j.status !== "RUNNING");
+  // The server's group statistics cover the GPU queue; own and group jobs are
+  // never cut from the CPU list, so the CPU part can be counted here.
+  const cpuScopeJobs = scope === "gpu" ? [] : state.data.cpu?.jobs || [];
+  const scopedStats = (gpuStats, cpuJobs) => {
+    const cpu = jobStats(cpuJobs);
+    const gpu = scope === "cpu" ? {} : gpuStats;
+    const merged = { running_cpus: cpu.running_cpus, pending_cpus: cpu.pending_cpus };
+    ["running_jobs", "running_gpus", "pending_jobs", "pending_gpus"].forEach((key) => {
+      merged[key] = (Number(gpu[key]) || 0) + cpu[key];
+    });
+    return merged;
+  };
+  const members = (groupInfo.members || []).map((m) => {
+    if (scope === "gpu") return m;
+    const stats = scopedStats(m, cpuScopeJobs.filter((j) => j.owner === m.user));
+    return { ...m, ...stats, total_jobs: stats.running_jobs + stats.pending_jobs };
+  });
+  if (scope !== "gpu") members.sort((a, b) => Number(b.is_me) - Number(a.is_me) || b.total_jobs - a.total_jobs);
+  const groupStats = scopedStats(groupInfo, cpuScopeJobs.filter((j) => j.is_group));
+  const teammateStats = scopedStats(
+    { running_jobs: groupInfo.teammate_running_jobs, pending_jobs: groupInfo.teammate_pending_jobs },
+    cpuScopeJobs.filter((j) => j.is_teammate)
+  );
   const myJobs = jobs.filter((j) => j.is_mine || (sshUser && j.owner === sshUser));
   const myRunningCount = myJobs.filter((j) => j.status === "RUNNING").length;
   const myPendingCount = myJobs.length - myRunningCount;
-  const groupJobsCount = groupInfo.total_jobs ?? jobs.filter((j) => j.is_group).length;
-  const teammateJobsCount = groupInfo.teammate_total_jobs ?? jobs.filter((j) => j.is_teammate).length;
+  const groupJobsCount = jobs.filter((j) => j.is_group).length;
+  const teammateJobsCount = jobs.filter((j) => j.is_teammate).length;
   const runningGpuSum = runningJobs.reduce((acc, j) => acc + (Number(j.gpus) || 0), 0);
-  const runningCpuSum = runningJobs.reduce((acc, j) => acc + (Number(j.cpus) || 0), 0);
+  const runningCpuSum = totals.runningCpus;
   const hasRunningCpuData = runningJobs.length === 0 || runningJobs.some((j) => j.cpus !== null && j.cpus !== undefined);
 
-  $("#jobPageTotal").textContent = jobs.length;
-  $("#jobPageRunning").textContent = runningJobs.length;
-  $("#jobPageGpuUsed").textContent = hasRunningCpuData
-    ? isEn()
-      ? `${runningGpuSum} GPUs · ${runningCpuSum} CPUs`
-      : `共 ${runningGpuSum} 卡 · ${runningCpuSum} 核`
-    : isEn()
-      ? `Using ${runningGpuSum} GPUs`
-      : `共占用 ${runningGpuSum} 张 GPU`;
-  $("#jobPagePending").textContent = pendingJobs.length;
+  $("#jobPageTotal").textContent = totals.total;
+  $("#jobPagePartitions").textContent = scopePartitionNames().join(" / ") || "—";
+  $("#jobPageRunning").textContent = totals.running;
+  const cpuSumText = runningCpuSum.toLocaleString();
+  if (scope === "cpu") {
+    $("#jobPageGpuUsed").textContent = isEn() ? `${cpuSumText} CPUs` : `共 ${cpuSumText} 核`;
+  } else if (hasRunningCpuData) {
+    $("#jobPageGpuUsed").textContent = isEn() ? `${runningGpuSum} GPUs · ${cpuSumText} CPUs` : `共 ${runningGpuSum} 卡 · ${cpuSumText} 核`;
+  } else {
+    $("#jobPageGpuUsed").textContent = isEn() ? `Using ${runningGpuSum} GPUs` : `共占用 ${runningGpuSum} 张 GPU`;
+  }
+  $("#jobPagePending").textContent = totals.pending;
   $("#jobPageMine").textContent = myJobs.length;
   $("#jobPageGroupTotal").textContent = isEn() ? ` / Group ${groupJobsCount}` : ` / 同组 ${groupJobsCount} 个`;
   $("#jobPageMineUser").textContent = isEn()
     ? `Me: ${myRunningCount} run · ${myPendingCount} pend`
     : `我: ${myRunningCount} 运行 · ${myPendingCount} 排队`;
   $("#jobPageGroupFoot").textContent = isEn()
-    ? `Teammates: ${groupInfo.teammate_running_jobs ?? 0} run · ${groupInfo.teammate_pending_jobs ?? 0} pend`
-    : `同组他人: ${groupInfo.teammate_running_jobs ?? 0} 运行 · ${groupInfo.teammate_pending_jobs ?? 0} 排队`;
+    ? `Teammates: ${teammateStats.running_jobs} run · ${teammateStats.pending_jobs} pend`
+    : `同组他人: ${teammateStats.running_jobs} 运行 · ${teammateStats.pending_jobs} 排队`;
 
   const primaryAcct = groupInfo.primary_account || "";
   $("#jobGroupAcctTag").textContent = primaryAcct
     ? isEn()
-      ? `· Group ${primaryAcct} (${members.length} members · ${groupInfo.running_gpus ?? 0} GPUs running / ${groupInfo.pending_gpus ?? 0} queued)`
-      : `· 课题组 ${primaryAcct} (共 ${members.length} 人 · 组内在跑 ${groupInfo.running_gpus ?? 0} 卡 / 排队 ${groupInfo.pending_gpus ?? 0} 卡)`
+      ? `· Group ${primaryAcct} (${members.length} members · ${scopeAmount(groupStats.running_gpus, groupStats.running_cpus)} running / ${scopeAmount(groupStats.pending_gpus, groupStats.pending_cpus)} queued)`
+      : `· 课题组 ${primaryAcct} (共 ${members.length} 人 · 组内在跑 ${scopeAmount(groupStats.running_gpus, groupStats.running_cpus)} / 排队 ${scopeAmount(groupStats.pending_gpus, groupStats.pending_cpus)})`
     : "";
 
   if ($("#filterGroupAllChip"))
@@ -2662,12 +2856,10 @@ function renderJobsPage() {
         const barTitle = isEn()
           ? `7-day decayed usage is ${m.usage_share_pct}% of group total`
           : `近7天衰减消耗占全组 ${m.usage_share_pct}%`;
-        const runStatHtml = isEn()
-          ? `Running <b class="run">${m.running_jobs}</b> (${m.running_gpus} GPUs)`
-          : `运行 <b class="run">${m.running_jobs}</b> (${m.running_gpus}卡)`;
-        const pendStatHtml = isEn()
-          ? `Pending <b class="pend">${m.pending_jobs}</b> (${m.pending_gpus} GPUs)`
-          : `排队 <b class="pend">${m.pending_jobs}</b> (${m.pending_gpus}卡)`;
+        const runAmount = scopeAmount(m.running_gpus, m.running_cpus ?? 0);
+        const pendAmount = scopeAmount(m.pending_gpus, m.pending_cpus ?? 0);
+        const runStatHtml = `${t("运行", "Running")} <b class="run">${m.running_jobs}</b> (${runAmount})`;
+        const pendStatHtml = `${t("排队", "Pending")} <b class="pend">${m.pending_jobs}</b> (${pendAmount})`;
         const metaLeft = isEn()
           ? `7d Usage <b>${m.raw_usage_hours.toLocaleString()}h</b>`
           : `7天消耗 <b>${m.raw_usage_hours.toLocaleString()}h</b>`;
@@ -2732,6 +2924,7 @@ function syncJobsModePanes() {
   if ($("#jobsLivePane")) $("#jobsLivePane").hidden = state.jobsMode !== "live";
   if ($("#jobsHistoryPane")) $("#jobsHistoryPane").hidden = state.jobsMode !== "history";
   if ($("#jobsBuilderPane")) $("#jobsBuilderPane").hidden = state.jobsMode !== "builder";
+  syncJobScopeTabs();
   const hint = $("#jobsModeHint");
   if (hint) {
     hint.textContent =
@@ -3493,7 +3686,8 @@ function renderJobInspector(scrollToBottom = false) {
 
 function renderJobsTableOnly() {
   if (!state.data) return;
-  const { cluster, jobs = [], storage, priority } = state.data;
+  const { cluster, storage, priority } = state.data;
+  const jobs = getScopedJobs();
   if (!cluster?.connected || cluster.data_source !== "ssh") return;
   const sshUser = storage?.user || "";
   const primaryAcct = priority?.group?.primary_account || "";
@@ -3535,7 +3729,15 @@ function renderJobsTableOnly() {
   });
 
   $("#jobsShownCount").textContent = filtered.length;
-  $("#jobsTotalCount").textContent = jobs.length;
+  const totalJobs = getQueueTotals().total;
+  $("#jobsTotalCount").textContent = totalJobs;
+  $("#jobsTruncNote").textContent =
+    jobs.length < totalJobs
+      ? t(
+          `· CPU 队列较长，仅载入优先级靠前的任务及我的 / 同组任务，共 ${jobs.length} 个`,
+          `· Long CPU queue: only the highest-priority jobs plus mine / my group's are loaded (${jobs.length})`
+        )
+      : "";
 
   if (!filtered.length) {
     $("#jobsTable").innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted-2);padding:24px 8px;">${t("无符合筛选条件的任务", "No jobs match the current filter")}</td></tr>`;
@@ -4719,6 +4921,7 @@ function bindEvents() {
       const jobId = jumpJobCard.dataset.jumpJob;
       state.selectedMember = "all";
       state.jobFilter = "all";
+      state.jobScope = "gpu";
       state.jobSearch = jobId;
       if ($("#jobSearchInput")) $("#jobSearchInput").value = jobId;
       state.renderedGen.jobs = 0;
@@ -4888,6 +5091,13 @@ function bindEvents() {
     clearTimeout(jobSearchTimer);
     jobSearchTimer = setTimeout(() => renderJobsTableOnly(), 80);
   });
+
+  $$("#jobScopeTabs button").forEach((button) =>
+    button.addEventListener("click", () => {
+      state.jobScope = button.dataset.jobScope;
+      renderJobsPage();
+    })
+  );
 
   $$("#jobsModeTabs button").forEach((button) =>
     button.addEventListener("click", () => {
