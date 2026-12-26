@@ -40,7 +40,7 @@ WatchMadar/
 │   ├── collector.py             缓存、single-flight、stale-while-revalidate、du 后台扫描
 │   ├── settings.py              采集设置：环境变量默认值 + settings.local.json
 │   ├── paths.py                 资源、配置、日志的位置（源码 / 冻结版 / 各平台）
-│   ├── http_server.py           静态页面 + /api/*，只绑定 127.0.0.1
+│   ├── http_server.py           静态页面 + /api/*，只绑定 127.0.0.1，校验 Host 请求头
 │   ├── cli.py                   入口：浏览器模式 / --sidecar
 │   └── platforms/               base · macos · linux · windows · win32（单实例锁）
 ├── web/                         前端静态文件

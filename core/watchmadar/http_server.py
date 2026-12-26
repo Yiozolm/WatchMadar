@@ -13,12 +13,19 @@
 It binds 127.0.0.1 by default. POST bodies must be ``application/json``: a
 page on another origin cannot send that without a CORS preflight, which this
 server never approves, so other websites cannot change the settings.
+
+A website can also point its own domain name at 127.0.0.1 (DNS rebinding); to
+the browser it then is this server's origin. Such a request still carries that
+name in its ``Host`` header, so while the server only listens on this computer
+it answers only to IP addresses, localhost and the computer's own name. Whoever
+opens it to the network with ``--host`` may reach it by any name.
 """
 
 from __future__ import annotations
 
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import socket
@@ -98,11 +105,63 @@ def warm_static_assets() -> None:
         _get_static_asset(route)
 
 
+def _host_name(host_header: str) -> str:
+    """The name or address in a ``Host`` header, without the port."""
+    host = host_header.strip().lower()
+    if host.startswith("["):  # [::1]:8766
+        return host[1:].partition("]")[0]
+    return host.partition(":")[0].rstrip(".")
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(paths.web_root()), **kwargs)
+
+    def parse_request(self) -> bool:
+        """Refuse a request for a foreign host name before any method handles it."""
+        if not super().parse_request():
+            return False
+        if self._host_allowed():
+            return True
+        self._refuse(
+            403,
+            "Unknown host name",
+            "Open the dashboard as http://127.0.0.1 or http://localhost.",
+        )
+        return False
+
+    def _refuse(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Answer with an error without using the request body.
+
+        A small body is read and dropped afterwards: closing the connection while
+        the client still sends resets it, and on Windows the client may then
+        never see the answer.
+        """
+        self.send_error(code, message, explain)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if 0 < length <= 65536:
+                self.connection.settimeout(1.0)
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
+
+    def _host_allowed(self) -> bool:
+        header = self.headers.get("Host")
+        if header is None or not self.server.local_only:  # browsers always send the header
+            return True
+        host = _host_name(header)
+        return host in self.server.host_names or _is_ip_address(host)
 
     def _accepts_gzip(self) -> bool:
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
@@ -327,7 +386,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         never approves, so other sites cannot change the SSH settings.
         """
         if self.headers.get_content_type() != "application/json":
-            self.send_error(415, "Content-Type must be application/json")
+            self._refuse(415, "Content-Type must be application/json")
             return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -437,7 +496,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
             self._write_bytes(raw, "application/json; charset=utf-8", cache_control="no-store")
             return
-        self.send_error(404)
+        self._refuse(404)
 
     def handle(self):
         try:
@@ -464,6 +523,7 @@ class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def server_bind(self):
+        given_host = str(self.server_address[0]).lower()
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         # Bind like TCPServer, but skip HTTPServer's socket.getfqdn(host): that
@@ -473,6 +533,9 @@ class DashboardServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = port
+        # For the check of the Host header; see the module docstring.
+        self.local_only = ipaddress.ip_address(host).is_loopback
+        self.host_names = {"localhost", given_host, socket.gethostname().lower()}
 
 
 def bind_free_port(host: str, start: int, attempts: int = PORT_PROBE_LIMIT) -> DashboardServer:

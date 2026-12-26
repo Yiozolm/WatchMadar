@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -225,6 +227,74 @@ class SshSubprocessHygieneTest(unittest.TestCase):
         # The command failed; it was not sent again, to what may now be another host.
         self.assertIsInstance(outcome[0], RuntimeError)
         self.assertEqual((session.stats()["active"], session.stats()["connect_count"]), (False, 1))
+
+
+class HostHeaderTest(unittest.TestCase):
+    """A website whose name points at 127.0.0.1 (DNS rebinding) must not reach the API."""
+
+    @classmethod
+    def setUpClass(cls):
+        from watchmadar import http_server
+
+        cls.server = http_server.bind_free_port("127.0.0.1", 18990)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def status(self, host: str | None, method: str = "GET", path: str = "/api/version", body: bytes = b"") -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            if host is not None:
+                conn.putheader("Host", host)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body)
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    def test_addresses_and_own_names_are_answered(self):
+        port = self.server.server_port
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}", "LOCALHOST.", f"[::1]:{port}", "192.168.1.20", socket.gethostname(), None):
+            with self.subTest(host=host):
+                self.assertEqual(self.status(host), 200)
+
+    def test_foreign_names_are_refused_for_every_method(self):
+        port = self.server.server_port
+        for host in (f"evil.example:{port}", "evil.example", "localhost.evil.example", "127.0.0.1.evil.example", ""):
+            with self.subTest(host=host):
+                self.assertEqual(self.status(host), 403)
+                self.assertEqual(self.status(host, "HEAD"), 403)
+        with mock.patch.object(settings, "apply_settings", side_effect=AssertionError("settings changed")):
+            self.assertEqual(self.status("evil.example", "POST", "/api/settings", b'{"refresh_ms": 30000}'), 403)
+
+    def test_the_refusal_reaches_a_client_that_is_still_sending(self):
+        """Windows drops an answer that has not been read yet when the connection is reset."""
+        head = "POST /api/settings HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: 2\r\n\r\n"
+        for status, host, content_type in ((403, "evil.example", "application/json"), (415, "localhost", "text/plain")):
+            with self.subTest(status=status):
+                with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10) as conn:
+                    conn.sendall(head.format(host, content_type).encode())
+                    time.sleep(0.2)  # by now the server has answered
+                    conn.sendall(b"{}")
+                    with conn.makefile("rb") as answer:
+                        self.assertIn(str(status).encode(), answer.readline())
+
+    def test_any_name_works_once_the_server_is_open_to_the_network(self):
+        from watchmadar import http_server
+
+        self.assertTrue(self.server.local_only)
+        with mock.patch.object(self.server, "local_only", False):
+            self.assertEqual(self.status("mypc.lan"), 200)
+        with mock.patch.object(http_server.socketserver.TCPServer, "server_bind"):  # without really opening a port
+            server = http_server.DashboardServer(("0.0.0.0", 0), http_server.DashboardHandler, bind_and_activate=False)
+            server.server_bind()
+        server.server_close()
+        self.assertFalse(server.local_only)
 
 
 class ServerBindTest(unittest.TestCase):

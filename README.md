@@ -45,7 +45,7 @@ python3 server.py --browser  # 同时打开浏览器
 
 然后访问启动时终端打印的地址（默认 [http://127.0.0.1:8766](http://127.0.0.1:8766)）。服务会从 8766 开始向上探测第一个未被占用的端口，起始端口可用环境变量 `MADAR_DASHBOARD_PORT` 修改。页面默认每 **1 分钟**自动通过 SSH 刷新（可在"采集设置"里改为 15 秒到 5 分钟，或暂停），也可以点击右上角按钮立即刷新。默认使用 `~/.ssh/config` 中名为 `madar` 的主机别名。
 
-`python -m watchmadar`（在 `core/` 目录下）与 `python server.py` 完全等价。常用参数：`--port`、`--host`、`--browser` / `--no-browser`、`--single-instance`（已在运行时只打开页面）、`--settings-file`、`--version`。
+`python -m watchmadar`（在 `core/` 目录下）与 `python server.py` 完全等价。常用参数：`--port`、`--host`（默认只监听 `127.0.0.1`）、`--browser` / `--no-browser`、`--single-instance`（已在运行时只打开页面）、`--settings-file`、`--version`。
 
 ## SSH 配置
 
