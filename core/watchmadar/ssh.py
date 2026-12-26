@@ -160,10 +160,16 @@ class _PersistentSshSession:
     Uses fresh child pipes (detached from the sidecar's watched stdin pipe),
     random framing markers, a reader thread for exact per-command timeouts on
     Windows, and clean teardown on errors or connection settings changes.
+
+    ``_run_lock`` is held for a whole command, up to its timeout. ``_lock`` only
+    guards the fields and is never held while waiting for the cluster, so
+    :meth:`reset` and :meth:`stats` return at once even when a command hangs.
     """
 
     def __init__(self) -> None:
+        self._run_lock = threading.Lock()
         self._lock = threading.Lock()
+        self._resets = 0
         self._proc: subprocess.Popen[bytes] | None = None
         self._key: tuple | None = None
         self._stdout_q: queue.Queue[bytes | None] | None = None
@@ -183,19 +189,19 @@ class _PersistentSshSession:
             settings.CURRENT.ssh_config,
         )
 
-    def _terminate_locked(self) -> None:
+    def _detach_locked(self) -> subprocess.Popen[bytes] | None:
         proc = self._proc
         self._proc = None
         self._key = None
         self._stdout_q = None
         self._last_used = 0.0
+        return proc
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen[bytes] | None) -> None:
+        """End the ssh process. Its reader threads see EOF then and close their pipes."""
         if proc is None:
             return
-        try:
-            if proc.stdin and not proc.stdin.closed:
-                proc.stdin.close()
-        except OSError:
-            pass
         if proc.poll() is None:
             try:
                 proc.terminate()
@@ -206,16 +212,28 @@ class _PersistentSshSession:
                     proc.wait(timeout=1.5)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                if stream and not stream.closed:
-                    stream.close()
-            except OSError:
-                pass
+        # Only now: closing it first could wait for a write that is still blocked.
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+
+    def _discard(self, proc: subprocess.Popen[bytes]) -> None:
+        with self._lock:
+            if self._proc is proc:
+                self._detach_locked()
+        self._stop(proc)
 
     def reset(self) -> None:
+        """Close the session at once; a command running in it fails and is not repeated."""
         with self._lock:
-            self._terminate_locked()
+            self._resets += 1
+            out_q = self._stdout_q
+            proc = self._detach_locked()
+        self._stop(proc)
+        if out_q is not None:
+            out_q.put(None)  # EOF for the waiting command, even if a child of ssh keeps the pipe open
 
     def stats(self) -> dict:
         with self._lock:
@@ -230,8 +248,7 @@ class _PersistentSshSession:
         with self._lock:
             self._fallback_count += 1
 
-    def _spawn_locked(self, key: tuple) -> None:
-        self._terminate_locked()
+    def _spawn_locked(self, key: tuple) -> tuple[subprocess.Popen[bytes], queue.Queue[bytes | None]]:
         with self._stderr_lock:
             self._stderr_lines.clear()
         proc = subprocess.Popen(
@@ -256,6 +273,7 @@ class _PersistentSshSession:
                 pass
             finally:
                 out_q.put(None)
+                proc.stdout.close()
 
         def _read_stderr() -> None:
             try:
@@ -270,6 +288,8 @@ class _PersistentSshSession:
                             self._stderr_lines.append(text)
             except (OSError, ValueError):
                 pass
+            finally:
+                proc.stderr.close()
 
         threading.Thread(target=_read_stdout, name="ssh-mux-out", daemon=True).start()
         threading.Thread(target=_read_stderr, name="ssh-mux-err", daemon=True).start()
@@ -278,6 +298,7 @@ class _PersistentSshSession:
         self._stdout_q = out_q
         self._last_used = time.monotonic()
         self._connect_count += 1
+        return proc, out_q
 
     def _drain_stderr(self) -> str:
         with self._stderr_lock:
@@ -285,12 +306,10 @@ class _PersistentSshSession:
             self._stderr_lines.clear()
         return _OCTAL_ESCAPE_RE.sub("", detail).strip(" :")
 
-    def _execute_once_locked(self, command: str, timeout: float) -> tuple[str | None, int | None, bool, str]:
-        proc = self._proc
-        out_q = self._stdout_q
-        if proc is None or out_q is None or proc.stdin is None:
-            return None, None, False, "persistent ssh session is not running"
-
+    def _execute_once(
+        self, proc: subprocess.Popen[bytes], out_q: queue.Queue[bytes | None], command: str, timeout: float
+    ) -> tuple[str | None, int | None, bool, str]:
+        assert proc.stdin is not None
         token = secrets.token_hex(12)
         begin = f"__WM_BEGIN_{token}__"
         end = f"__WM_END_{token}__"
@@ -313,9 +332,9 @@ class _PersistentSshSession:
         try:
             proc.stdin.write(frame.encode("utf-8"))
             proc.stdin.flush()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: reset() closed the pipe
             detail = self._drain_stderr() or str(exc)
-            self._terminate_locked()
+            self._discard(proc)
             return None, None, False, detail
 
         deadline = time.monotonic() + timeout
@@ -325,17 +344,17 @@ class _PersistentSshSession:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self._terminate_locked()
+                self._discard(proc)
                 raise subprocess.TimeoutExpired(cmd=["ssh", settings.CURRENT.ssh_host], timeout=timeout)
             try:
                 raw_line = out_q.get(timeout=remaining)
             except queue.Empty:
-                self._terminate_locked()
+                self._discard(proc)
                 raise subprocess.TimeoutExpired(cmd=["ssh", settings.CURRENT.ssh_host], timeout=timeout)
             if raw_line is None:
                 time.sleep(0.02)
                 detail = self._drain_stderr()
-                self._terminate_locked()
+                self._discard(proc)
                 return None, None, saw_begin, detail
             line = raw_line.decode("utf-8", errors="replace")
             stripped = line.rstrip("\r\n")
@@ -348,7 +367,9 @@ class _PersistentSshSession:
                     rc = int(stripped[len(end_prefix):].strip())
                 except ValueError:
                     rc = 1
-                self._last_used = time.monotonic()
+                with self._lock:
+                    if self._proc is proc:
+                        self._last_used = time.monotonic()
                 out = "".join(captured)
                 # Strip exactly the single '\n' prepended before the end marker.
                 if out.endswith("\n"):
@@ -362,31 +383,51 @@ class _PersistentSshSession:
                 return out, rc, True, self._drain_stderr()
             captured.append(line)
 
-    def run(self, command: str, timeout: float) -> tuple[bool, str]:
+    def _acquire(self, resets: int) -> tuple[subprocess.Popen[bytes], queue.Queue[bytes | None], bool]:
+        """The process to use, its output queue, and whether it was already running."""
+        key = self._session_key()
         with self._lock:
+            self._check_not_reset_locked(resets)
+            now = time.monotonic()
+            if (
+                self._proc is not None
+                and self._stdout_q is not None
+                and self._proc.poll() is None
+                and self._key == key
+                and (self._last_used == 0.0 or (now - self._last_used) < _PERSISTENT_IDLE_SECONDS)
+            ):
+                self._reused_calls += 1
+                return self._proc, self._stdout_q, True
+            stale = self._detach_locked()
+        self._stop(stale)
+        with self._lock:
+            self._check_not_reset_locked(resets)
+            proc, out_q = self._spawn_locked(key)
+        return proc, out_q, False
+
+    def _check_not_reset_locked(self, resets: int) -> None:
+        # Repeating the command now would send it to the newly saved host.
+        if resets != self._resets:
+            raise RuntimeError("SSH session was closed: the connection settings changed")
+
+    def run(self, command: str, timeout: float) -> tuple[bool, str]:
+        with self._run_lock:
+            with self._lock:
+                resets = self._resets
             for attempt in range(2):
-                key = self._session_key()
-                now = time.monotonic()
-                alive = (
-                    self._proc is not None
-                    and self._proc.poll() is None
-                    and self._key == key
-                    and (self._last_used == 0.0 or (now - self._last_used) < _PERSISTENT_IDLE_SECONDS)
-                )
-                if not alive:
-                    self._spawn_locked(key)
-                else:
-                    self._reused_calls += 1
-                stdout, rc, saw_begin, detail = self._execute_once_locked(command, timeout)
+                proc, out_q, alive = self._acquire(resets)
+                stdout, rc, saw_begin, detail = self._execute_once(proc, out_q, command, timeout)
                 if rc is not None and stdout is not None:
                     if rc != 0:
                         msg = detail or stdout.strip().replace("\n", " ")
                         raise RuntimeError(f"SSH command failed ({rc}): {msg[:240]}")
                     return False, stdout
+                with self._lock:
+                    self._check_not_reset_locked(resets)
                 if alive and attempt == 0:
                     continue
                 if not saw_begin and classify_ssh_error(detail) == "other":
-                    self._fallback_count += 1
+                    self.record_fallback()
                     return True, ""
                 raise RuntimeError(f"SSH command failed (255): {detail[:240]}")
         return True, ""

@@ -197,6 +197,35 @@ class SshSubprocessHygieneTest(unittest.TestCase):
         finally:
             short_dir.rmdir()
 
+    def test_a_hanging_command_does_not_hold_up_reset_and_stats(self):
+        """Saving the settings waited for the SSH timeout while a probe was stuck."""
+        from watchmadar import ssh
+
+        session = ssh._PersistentSshSession()
+        never_answers = [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        outcome = []
+
+        def run():
+            try:
+                outcome.append(session.run("true", timeout=30))
+            except Exception as exc:  # the thread must hand over whatever happened
+                outcome.append(exc)
+
+        worker = threading.Thread(target=run, daemon=True)
+        with mock.patch.object(ssh, "ssh_persistent_command", return_value=never_answers):
+            worker.start()
+            deadline = time.monotonic() + 10
+            while not session.stats()["active"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(session.stats()["active"])
+            started = time.monotonic()
+            session.reset()
+            worker.join(10)
+            self.assertLess(time.monotonic() - started, 10)
+        # The command failed; it was not sent again, to what may now be another host.
+        self.assertIsInstance(outcome[0], RuntimeError)
+        self.assertEqual((session.stats()["active"], session.stats()["connect_count"]), (False, 1))
+
 
 class ServerBindTest(unittest.TestCase):
     def test_bind_skips_the_reverse_dns_lookup(self):
