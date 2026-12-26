@@ -64,7 +64,8 @@ WatchMadar/
 │   ├── fake_cluster/            假登录节点：假 ssh + Slurm/df/du 桩 + 样例输出
 │   ├── golden/                  原版 v1.0.0 记录的 API 输出（回归基准）
 │   ├── support/api_capture.py   启动服务、调用所有接口、规范化输出
-│   └── test_*.py                回归、解析、运行时、版本一致性
+│   ├── web/                     前端测试（Node，由 test_web.py 调用，没装 Node 时跳过）
+│   └── test_*.py                回归、解析、通知、运行时、版本一致性
 ├── docs/                        本文件、macOS 说明
 └── .github/workflows/           CI：测试 + 各平台打包
 ```

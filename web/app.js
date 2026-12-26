@@ -381,7 +381,7 @@ const I18N_EN = {
   "set.gpuAlert8": "Alert when ≥ 8 non-stranded GPUs (full node) are free",
   "set.notifySectionEyebrow": "NOTIFICATIONS & VERSION UPDATES",
   "set.notifyJobsTitle": "My Job Start & Exit Notifications (with Post-Mortem)",
-  "set.notifyJobsDesc": "Send a local notification when your queued job starts or exits (automatically checks sacct for OOM, Timeout, or ExitCode)",
+  "set.notifyJobsDesc": "Send a local notification when your queued job starts or exits, on GPU and CPU partitions (sacct tells OOM, timeout and exit code). Job arrays send one message each for start, first failure and end",
   "set.notifyQuotaTitle": "Storage Quota Threshold Warnings",
   "set.notifyQuotaDesc": "Alert when your $HOME or /dpc project quota reaches 90% or exceeds soft quota",
   "set.versionChecking": "Current version — · Checks GitHub Releases automatically (toggle Launch at Login from desktop tray menu)",
@@ -1686,7 +1686,10 @@ function renderGpusPage() {
 
   $("#gpuPageOnline").textContent = onlineGpus;
   $("#gpuPageTotal").textContent = totalGpus;
-  $("#gpuPageNodeFoot").textContent = isEn() ? `Across ${nodes.length} compute nodes` : `分布在 ${nodes.length} 个计算节点`;
+  const migTotal = nodes.flatMap((n) => n.mig || []).reduce((sum, slice) => sum + slice.total, 0);
+  $("#gpuPageNodeFoot").textContent =
+    (isEn() ? `Across ${nodes.length} compute nodes` : `分布在 ${nodes.length} 个计算节点`) +
+    (migTotal ? (isEn() ? ` · plus ${migTotal} MIG slices` : ` · 另有 ${migTotal} 个 MIG 切片`) : "");
   $("#gpuPageBusy").textContent = busyCount;
   $("#gpuPageUtil").textContent = cluster.gpu_utilization;
   $("#gpuPageIdle").textContent = idleCount;
@@ -1777,6 +1780,11 @@ function renderGpusPage() {
               : `按 ${node.name} 当前剩余 CPU/内存一键生成可立即上机的提交参数`
           )}">${isEn() ? "⚡ Fit" : "⚡ 配参"}</button>`
         : "";
+      const migHtml = node.mig?.length
+        ? `<div class="node-mini-meta"><span>${node.mig
+            .map((slice) => `MIG ${escapeHtml(slice.profile)} <b>${slice.allocated} / ${slice.total}</b>`)
+            .join(" · ")}</span><span>${t("显卡切片，不计入整卡", "Slices, not counted as GPUs")}</span></div>`
+        : "";
       const rightNodeHint = stranded
         ? `<span style="display:inline-flex;align-items:center;gap:5px"><span class="node-stranded" title="${escapeHtml(strandedTip)}">${
             isEn() ? `⚠ ${stranded} short of ${shortKindEn}` : `⚠ ${stranded} 张缺${shortKindZh}`
@@ -1798,6 +1806,7 @@ function renderGpusPage() {
           <span>${allocLabel}</span>
           <span>${escapeHtml(reasonText)}</span>
         </div>
+        ${migHtml}
         ${cpuLabel ? `<div class="node-mini-meta"><span>${cpuLabel}</span>${rightNodeHint}</div>` : ""}
       </div>`;
     })
@@ -2458,6 +2467,12 @@ function renderStoragePage() {
     .join("");
 }
 
+// "2 GPU", "1 MIG" or both, for one job.
+function gpuAmount(job) {
+  if (!job.mig_slices) return `${job.gpus} GPU`;
+  return `${job.gpus ? `${job.gpus} GPU + ` : ""}${job.mig_slices} MIG`;
+}
+
 function renderJobRowHtml(job, sshUser = "") {
   const isPending = job.status === "PENDING";
   const isMine = Boolean(job.is_mine || (sshUser && job.owner === sshUser));
@@ -2517,8 +2532,11 @@ function renderJobRowHtml(job, sshUser = "") {
     ? `${escapeHtml(job.elapsed)} / <span style="color:var(--muted-2)">${escapeHtml(job.time_limit)}</span>${remHtml}`
     : `${escapeHtml(job.elapsed)}${remHtml}`;
   const taskCount = Number(job.task_count) || 1;
-  const gpuCell =
-    taskCount > 1
+  const gpuCell = job.mig_slices
+    ? `<span title="${escapeHtml(t("显卡的 MIG 切片，不是整卡", "MIG slices of a GPU, not whole GPUs"))}">${
+        job.gpus ? `${job.gpus} + ` : ""
+      }${job.mig_slices}<small style="color:var(--muted)"> MIG${taskCount > 1 ? ` ×${taskCount}` : ""}</small></span>`
+    : taskCount > 1
       ? `<span title="${escapeHtml(
           isEn()
             ? `${taskCount} pending array tasks × ${job.gpus} GPU each (${job.gpus * taskCount} GPUs total)`
@@ -3143,7 +3161,7 @@ function renderHistoryTableOnly() {
       const allocMemLabel = j.node_alloc_mem_gb
         ? `${Math.round(j.node_alloc_mem_gb)}G${j.nodes > 1 ? `/node` : ""}`
         : j.req_mem || "—";
-      const allocSpec = `${j.gpus} GPU · ${j.cpus} CPU · ${allocMemLabel}`;
+      const allocSpec = `${gpuAmount(j)} · ${j.cpus} CPU · ${allocMemLabel}`;
       const memCell =
         j.max_rss_gb != null && j.node_alloc_mem_gb > 0
           ? renderEffBarHtml(
@@ -3180,8 +3198,43 @@ function renderHistoryTableOnly() {
     .join("");
 }
 
+// Quote one word for the shell. Nothing is expanded inside single quotes, so a
+// $SLURM_JOB_ID in the command reaches the job instead of the login shell.
+const shellQuote = (word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${String(word).replace(/'/g, "'\\''")}'`);
+
+function slurmSeconds(value) {
+  const match = /^(?:(\d+)-)?(\d+):(\d+):(\d+)$/.exec(String(value || "").trim());
+  return match ? ((Number(match[1] || 0) * 24 + Number(match[2])) * 60 + Number(match[3])) * 60 + Number(match[4]) : null;
+}
+
+const accountAllowed = (partition, account) =>
+  !partition?.restricted || String(partition.allow_accounts || "").split(",").includes(account);
+
+// The partitions the builder offers, largest first: they have whole GPUs and
+// take jobs from at least one of the user's accounts.
+function getBuilderPartitions() {
+  const prio = state.data?.priority || {};
+  const info = new Map((prio.partitions || []).map((p) => [p.name, p]));
+  const gpuCount = new Map();
+  getNodesList().forEach((node) =>
+    (node.partitions || []).forEach((name) => gpuCount.set(name, (gpuCount.get(name) || 0) + (Number(node.total) || 0)))
+  );
+  return [...gpuCount.keys()]
+    .map((name) => info.get(name) || { name })
+    .filter((p) => gpuCount.get(p.name) > 0)
+    .filter((p) => !p.restricted || (prio.user_accounts || []).some((a) => a.can_submit !== false && accountAllowed(p, a.account)))
+    .sort((a, b) => gpuCount.get(b.name) - gpuCount.get(a.name));
+}
+
+function getBuilderNodes() {
+  const partition = $("#cmdPartitionSelect")?.value;
+  return getNodesList().filter((n) => !n.partitions?.length || n.partitions.includes(partition));
+}
+
+// Nodes of the chosen partition that take new jobs. "restricted" ones belong here
+// too: a restricted partition is only offered to users who may submit to it.
 function getSchedulableNodes() {
-  return getNodesList().filter((n) => n.mode === "normal");
+  return getBuilderNodes().filter((n) => n.mode === "normal" || n.mode === "restricted");
 }
 
 function syncBuilderOptions(resetFit = false) {
@@ -3190,6 +3243,21 @@ function syncBuilderOptions(resetFit = false) {
   const partSelect = $("#cmdPartitionSelect");
   const qosSelect = $("#cmdQosSelect");
   if (!nodeSelect || !acctSelect || !partSelect || !qosSelect) return;
+
+  const partitions = getBuilderPartitions();
+  if (partitions.length) {
+    const prevPart = partSelect.value;
+    partSelect.innerHTML = partitions
+      .map((p) => {
+        const limit = slurmSeconds(p.max_time) ? ` (≤${formatWallLimit(p.max_time)})` : "";
+        return `<option value="${escapeHtml(p.name)}">${escapeHtml(`${p.name}${limit}`)}</option>`;
+      })
+      .join("");
+    partSelect.value = partitions.some((p) => p.name === prevPart) ? prevPart : partitions[0].name;
+  }
+  const partition = partitions.find((p) => p.name === partSelect.value);
+  syncBuilderGpuCounts();
+  syncBuilderTimes(partition?.max_time);
 
   const prevNode = nodeSelect.value || "auto";
   const onlineNodes = getSchedulableNodes();
@@ -3213,8 +3281,8 @@ function syncBuilderOptions(resetFit = false) {
   nodeSelect.value = [...nodeSelect.options].some((o) => o.value === prevNode) ? prevNode : "auto";
 
   const prio = state.data?.priority || {};
-  const usableAccts = (prio.user_accounts || []).filter((a) => a.can_submit !== false);
-  const bestAcct = prio.summary?.my_best_account || usableAccts[0]?.account || "";
+  const usableAccts = (prio.user_accounts || []).filter((a) => a.can_submit !== false && accountAllowed(partition, a.account));
+  const bestAcct = (usableAccts.find((a) => a.account === prio.summary?.my_best_account) || usableAccts[0])?.account || "";
   const prevAcct = acctSelect.value || bestAcct;
   if (usableAccts.length) {
     acctSelect.innerHTML = usableAccts
@@ -3225,8 +3293,9 @@ function syncBuilderOptions(resetFit = false) {
       .join("");
     acctSelect.value = [...acctSelect.options].some((o) => o.value === prevAcct) ? prevAcct : bestAcct;
   } else {
-    const fallbackAcct = prio.summary?.my_current_account || "kuex0095";
-    acctSelect.innerHTML = `<option value="${escapeHtml(fallbackAcct)}">${escapeHtml(fallbackAcct)}</option>`;
+    // Without a known account the command leaves it out and Slurm uses the default one.
+    const fallbackAcct = prio.summary?.my_current_account || "";
+    acctSelect.innerHTML = `<option value="${escapeHtml(fallbackAcct)}">${escapeHtml(fallbackAcct || t("默认账户", "Default account"))}</option>`;
   }
 
   const availQos = (prio.qos || []).filter((q) => q.available);
@@ -3247,6 +3316,45 @@ function syncBuilderOptions(resetFit = false) {
   if (resetFit || (!state.cmdCpuManual && !state.cmdMemManual)) {
     autoFitBuilderSpecs(false);
   }
+}
+
+function syncBuilderGpuCounts() {
+  const select = $("#cmdGpusSelect");
+  const nodes = getBuilderNodes();
+  const maxGpus = Math.max(0, ...nodes.map((n) => Number(n.total) || 0));
+  if (!select || !maxGpus) return;
+  const prevCount = Number(select.value) || 1;
+  const models = [...new Set(nodes.map((n) => n.model).filter(Boolean))];
+  const model = models.length === 1 ? models[0].replace(/^NVIDIA /, "") : "";
+  const counts = [1, 2, 4, 8].filter((n) => n <= maxGpus);
+  select.innerHTML = counts
+    .map((n) => {
+      const full = n > 1 && n === maxGpus ? t(" (整机)", " (full node)") : "";
+      return `<option value="${n}">${escapeHtml(`${n} × ${model ? `${model} ` : ""}GPU${full}`)}</option>`;
+    })
+    .join("");
+  select.value = String(counts.filter((n) => n <= prevCount).pop());
+}
+
+// Slurm accepts a job above its partition's time limit but never starts it.
+function syncBuilderTimes(maxTime) {
+  const select = $("#cmdTimeSelect");
+  if (!select) return;
+  const limit = slurmSeconds(maxTime);
+  const chosen = select.value;
+  select.querySelector("option[data-limit]")?.remove();
+  const options = [...select.options];
+  options.forEach((o) => {
+    o.disabled = limit !== null && slurmSeconds(o.value) > limit;
+  });
+  const allowed = options.filter((o) => !o.disabled);
+  if (allowed.some((o) => o.value === chosen)) return;
+  if (!allowed.length) {
+    // A limit below the shortest preset: offer the limit itself.
+    select.insertAdjacentHTML("afterbegin", `<option value="${escapeHtml(maxTime)}" data-limit>${escapeHtml(maxTime)}</option>`);
+    allowed.push(select.options[0]);
+  }
+  select.value = (allowed.find((o) => o.defaultSelected) || allowed[allowed.length - 1]).value;
 }
 
 function findBestCandidateNode(reqGpus, chosenNodeName) {
@@ -3317,7 +3425,8 @@ function renderCommandBuilder() {
 
   const reqGpus = Math.max(1, Number($("#cmdGpusSelect")?.value) || 1);
   const chosenNode = $("#cmdNodeSelect")?.value || "auto";
-  const account = $("#cmdAccountSelect")?.value || "kuex0095";
+  const account = $("#cmdAccountSelect")?.value || "";
+  const accountText = account || t("默认账户", "default account");
   const partition = $("#cmdPartitionSelect")?.value || "gpu";
   const qos = $("#cmdQosSelect")?.value || "normal";
   const cpus = Math.max(1, Number($("#cmdCpuInput")?.value) || reqGpus * 8);
@@ -3327,14 +3436,11 @@ function renderCommandBuilder() {
   const rawCmd = ($("#cmdScriptInput")?.value || "python train.py").trim() || "python train.py";
 
   const fitNode = findBestCandidateNode(reqGpus, chosenNode);
-  const sampleModel = (fitNode?.model || getSchedulableNodes()[0]?.model || "").toLowerCase();
-  const gresToken = sampleModel.includes("h200")
-    ? `gpu:h200:${reqGpus}`
-    : sampleModel.includes("h100")
-      ? `gpu:h100:${reqGpus}`
-      : sampleModel.includes("a100")
-        ? `gpu:a100:${reqGpus}`
-        : `gpu:${reqGpus}`;
+  // Slurm only knows the type name from the nodes' own configuration. Naming it
+  // matters: a plain "gpu:1" may also be given a MIG slice.
+  const gpuTypes = [...new Set(getBuilderNodes().filter((n) => n.total > 0).map((n) => n.gres_type || ""))];
+  const gpuType = fitNode ? fitNode.gres_type : gpuTypes.length === 1 ? gpuTypes[0] : "";
+  const gresToken = gpuType ? `gpu:${gpuType}:${reqGpus}` : `gpu:${reqGpus}`;
 
   const prioData = state.data?.priority || {};
   const acctObj = (prioData.user_accounts || []).find((a) => a.account === account);
@@ -3361,15 +3467,15 @@ function renderCommandBuilder() {
         : `<strong>⚡ 防搁浅精准塞入 (${escapeHtml(fitNode.name)})：</strong>该节点虽空 ${freeGpus} 卡但仅剩 ${cpuFree} 核 / ${memFree}G 内存（按常规 ${stdCpu} 核提交会排队）；当前 <b>${cpus} 核 + ${memGb}G</b> 可直接绕过搁浅上机！`;
     } else {
       bannerHtml = isEn()
-        ? `<strong>✓ Immediate Slot Ready (${escapeHtml(fitNode.name)}):</strong> ${freeGpus} free GPU(s), ${cpuFree} cores, ${memFree}G RAM available · Account <b>${escapeHtml(account)}</b> starts at <b>${estPrio || "—"} pts</b> (${aheadGpus} higher-prio GPUs ahead).`
-        : `<strong>✓ 当前有充足空位 (${escapeHtml(fitNode.name)})：</strong>节点空闲 ${freeGpus} 卡 / ${cpuFree} 核 / ${memFree}G 内存 · 账户 <b>${escapeHtml(account)}</b> 初始优先级 <b>${estPrio || "—"} 分</b>（前序竞争 ${aheadGpus} 卡）。`;
+        ? `<strong>✓ Immediate Slot Ready (${escapeHtml(fitNode.name)}):</strong> ${freeGpus} free GPU(s), ${cpuFree} cores, ${memFree}G RAM available · Account <b>${escapeHtml(accountText)}</b> starts at <b>${estPrio || "—"} pts</b> (${aheadGpus} higher-prio GPUs ahead).`
+        : `<strong>✓ 当前有充足空位 (${escapeHtml(fitNode.name)})：</strong>节点空闲 ${freeGpus} 卡 / ${cpuFree} 核 / ${memFree}G 内存 · 账户 <b>${escapeHtml(accountText)}</b> 初始优先级 <b>${estPrio || "—"} 分</b>（前序竞争 ${aheadGpus} 卡）。`;
     }
   } else {
     warnBanner = true;
     const eta = formatRemainingShort(state.data?.cluster?.next_gpu_free_seconds);
     bannerHtml = isEn()
-      ? `<strong>⏳ Cluster Full for ${reqGpus} GPU(s):</strong> No single online node currently has ${reqGpus} free GPUs${eta ? ` (earliest release ≤ ${eta})` : ""}. Using account <b>${escapeHtml(account)}</b> (${estPrio || "—"} pts) + shorter <code>--time</code> maximizes Backfill priority.`
-      : `<strong>⏳ 当前无单节点凑齐 ${reqGpus} 张空闲卡：</strong>${eta ? `运行中任务最早预计 ≤ ${eta} 释放 · ` : ""}已选用高优账户 <b>${escapeHtml(account)}</b> (${estPrio || "—"} 分) 与标准防搁浅配比，调短 <code>--time</code> 有助于触发 Backfill 插空。`;
+      ? `<strong>⏳ Cluster Full for ${reqGpus} GPU(s):</strong> No single online node currently has ${reqGpus} free GPUs${eta ? ` (earliest release ≤ ${eta})` : ""}. Using account <b>${escapeHtml(accountText)}</b> (${estPrio || "—"} pts) + shorter <code>--time</code> maximizes Backfill priority.`
+      : `<strong>⏳ 当前无单节点凑齐 ${reqGpus} 张空闲卡：</strong>${eta ? `运行中任务最早预计 ≤ ${eta} 释放 · ` : ""}已选用高优账户 <b>${escapeHtml(accountText)}</b> (${estPrio || "—"} 分) 与标准防搁浅配比，调短 <code>--time</code> 有助于触发 Backfill 插空。`;
   }
   banner.className = `builder-fit-banner${warnBanner ? " warn" : ""}`;
   banner.innerHTML = bannerHtml;
@@ -3379,8 +3485,8 @@ function renderCommandBuilder() {
   if (state.cmdFormat === "sbatch_script") {
     const lines = [
       "#!/bin/bash",
-      `#SBATCH --job-name=${jobName}`,
-      `#SBATCH --account=${account}`,
+      `#SBATCH --job-name=${shellQuote(jobName)}`,
+      ...(account ? [`#SBATCH --account=${account}`] : []),
       `#SBATCH --partition=${partition}`,
       `#SBATCH --qos=${qos}`,
       "#SBATCH --nodes=1",
@@ -3392,23 +3498,30 @@ function renderCommandBuilder() {
     if (pinNode) lines.push(`#SBATCH --nodelist=${pinNode}`);
     lines.push("#SBATCH --output=slurm-%j.out", "", rawCmd);
     cmdText = lines.join("\n");
-  } else if (state.cmdFormat === "sbatch_cli") {
-    const isScriptFile = /\.(?:sh|slurm|sbatch)(?:\s|$)/i.test(rawCmd) && !rawCmd.includes(" ");
-    const nodeFlag = pinNode ? ` --nodelist=${pinNode}` : "";
-    const tailArg = isScriptFile ? rawCmd : `--wrap=${JSON.stringify(rawCmd)}`;
-    cmdText = `sbatch -J ${jobName} -A ${account} -p ${partition} -q ${qos} -N 1 --gres=${gresToken} -c ${cpus} --mem=${memGb}G -t ${walltime}${nodeFlag} ${tailArg}`;
   } else {
-    const srunPart = partition === "gpu" ? "interactive" : partition;
-    const nodeFlag = pinNode ? ` --nodelist=${pinNode}` : "";
-    const execCmd = rawCmd === "python train.py" ? "bash" : rawCmd;
-    cmdText = `srun --pty -J ${jobName} -A ${account} -p ${srunPart} -q ${qos} -N 1 --gres=${gresToken} -c ${cpus} --mem=${memGb}G -t ${walltime}${nodeFlag} ${execCmd}`;
+    // The login shell must not act on shell syntax in the command: "a.sh && b" would start b there.
+    const needsShell = /[$`|&;<>(]|^\w+=/.test(rawCmd);
+    const flags = [
+      `-J ${shellQuote(jobName)}`,
+      ...(account ? [`-A ${account}`] : []),
+      `-p ${partition} -q ${qos} -N 1 --gres=${gresToken} -c ${cpus} --mem=${memGb}G -t ${walltime}`,
+      ...(pinNode ? [`--nodelist=${pinNode}`] : []),
+    ].join(" ");
+    if (state.cmdFormat === "sbatch_cli") {
+      const isScriptFile = !needsShell && /^\S+\.(?:sh|slurm|sbatch)(?:\s|$)/i.test(rawCmd);
+      cmdText = `sbatch ${flags} ${isScriptFile ? rawCmd : `--wrap=${shellQuote(rawCmd)}`}`;
+    } else {
+      // srun starts a program, not a shell line, so bash runs the line on the node.
+      const execCmd = rawCmd === "python train.py" ? "bash" : needsShell ? `bash -c ${shellQuote(rawCmd)}` : rawCmd;
+      cmdText = `srun --pty ${flags} ${execCmd}`;
+    }
   }
 
   pre.textContent = cmdText;
   if (meta) {
     meta.textContent = isEn()
-      ? `${reqGpus} GPU · ${cpus} CPU · ${memGb}G RAM · ${account}`
-      : `${reqGpus} 卡 · ${cpus} 核 · ${memGb}G 内存 · 账户 ${account}`;
+      ? `${reqGpus} GPU · ${cpus} CPU · ${memGb}G RAM · ${accountText}`
+      : `${reqGpus} 卡 · ${cpus} 核 · ${memGb}G 内存 · 账户 ${accountText}`;
   }
 }
 
@@ -3417,6 +3530,14 @@ function openBuilderWithPreset({ node = "auto", account = "" } = {}) {
   setView("jobs");
   syncJobsModePanes();
   syncBuilderOptions(true);
+  const nodeParts = getNodesList().find((n) => n.name === node)?.partitions || [];
+  if (nodeParts.length && !nodeParts.includes($("#cmdPartitionSelect")?.value)) {
+    const usable = getBuilderPartitions().find((p) => nodeParts.includes(p.name));
+    if (usable) {
+      $("#cmdPartitionSelect").value = usable.name;
+      syncBuilderOptions(true);
+    }
+  }
   if (node && $("#cmdNodeSelect")) {
     const nodeObj = getSchedulableNodes().find((n) => n.name === node);
     const freeGpus = nodeObj ? Math.max((Number(nodeObj.total) || 0) - (Number(nodeObj.allocated) || 0), 0) : 0;
@@ -3608,7 +3729,7 @@ function renderJobInspector(scrollToBottom = false) {
     </div>
     <div class="inspect-meta-card">
       <span>${t("算力与 CPU 效率", "Compute & CPU Efficiency")}</span>
-      <strong>${job.gpus} GPU · ${escapeHtml(cpuSummary)}</strong>
+      <strong>${gpuAmount(job)} · ${escapeHtml(cpuSummary)}</strong>
       <small>${job.gpu_hours ? `${job.gpu_hours} GPU·h` : t("单节点/多节点分配", `Nodes: ${job.nodes || 1}`)}</small>
     </div>
     <div class="inspect-meta-card">
@@ -3686,9 +3807,9 @@ function renderJobInspector(scrollToBottom = false) {
 
 function renderJobsTableOnly() {
   if (!state.data) return;
-  const { cluster, storage, priority } = state.data;
+  const { storage, priority } = state.data;
   const jobs = getScopedJobs();
-  if (!cluster?.connected || cluster.data_source !== "ssh") return;
+  if (!hasRenderableData()) return;
   const sshUser = storage?.user || "";
   const primaryAcct = priority?.group?.primary_account || "";
 
@@ -5148,7 +5269,12 @@ function bindEvents() {
     renderCommandBuilder();
   });
 
-  ["#cmdAccountSelect", "#cmdPartitionSelect", "#cmdQosSelect", "#cmdTimeSelect", "#cmdJobNameInput", "#cmdScriptInput"].forEach(
+  $("#cmdPartitionSelect")?.addEventListener("change", () => {
+    syncBuilderOptions(true);
+    renderCommandBuilder();
+  });
+
+  ["#cmdAccountSelect", "#cmdQosSelect", "#cmdTimeSelect", "#cmdJobNameInput", "#cmdScriptInput"].forEach(
     (sel) => {
       $(sel)?.addEventListener("input", renderCommandBuilder);
       $(sel)?.addEventListener("change", renderCommandBuilder);

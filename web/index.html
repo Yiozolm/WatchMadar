@@ -676,10 +676,10 @@
                     <label class="field">
                       <span data-i18n="cmd.lblGpus">申请 GPU 数量</span>
                       <select id="cmdGpusSelect">
-                        <option value="1">1 × H200 GPU</option>
-                        <option value="2">2 × H200 GPUs</option>
-                        <option value="4">4 × H200 GPUs</option>
-                        <option value="8">8 × H200 GPUs (整机)</option>
+                        <option value="1">1 × GPU</option>
+                        <option value="2">2 × GPU</option>
+                        <option value="4">4 × GPU</option>
+                        <option value="8">8 × GPU</option>
                       </select>
                     </label>
                     <label class="field">
@@ -696,8 +696,7 @@
                     <label class="field">
                       <span data-i18n="cmd.lblPartition">分区 (--partition)</span>
                       <select id="cmdPartitionSelect">
-                        <option value="gpu">gpu (常规训练 ≤72h)</option>
-                        <option value="interactive">interactive (交互调试)</option>
+                        <option value="gpu">gpu</option>
                       </select>
                     </label>
                     <label class="field">
@@ -1065,7 +1064,7 @@
                     <input type="checkbox" id="settingNotifyJobs" checked />
                     <div>
                       <strong data-i18n="set.notifyJobsTitle">我的任务上机与结束提醒（含死因）</strong>
-                      <small data-i18n="set.notifyJobsDesc">排队任务开始运行，或结束/异常退出（自动查询 sacct 识别 OOM、超时、报错码）时推送本机通知</small>
+                      <small data-i18n="set.notifyJobsDesc">GPU 与 CPU 分区的排队任务开始运行，或结束/异常退出（由 sacct 识别 OOM、超时、报错码）时推送本机通知；数组任务只在开始、首次异常、全部结束时各提醒一次</small>
                     </div>
                   </label>
                   <label class="check-card">
@@ -1147,6 +1146,6 @@
         </div>
       </aside>
     </div>
-    <script src="app.js?v=19"></script>
+    <script src="app.js?v=20"></script>
   </body>
 </html>
