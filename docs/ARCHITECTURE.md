@@ -21,7 +21,7 @@
 └─────────────────────────────────────────────────────────────────────────────────┘
             │ ssh（BatchMode，只支持密钥 / agent 登录）
             ▼
-        Madar 登录节点：scontrol · squeue · sprio · sshare · sacctmgr · df · du
+        Madar 登录节点：scontrol · squeue · sprio · sshare · sacct · sacctmgr · df · du
 ```
 
 规则：平台相关的代码只能出现在两个地方——`core/watchmadar/platforms/`（Python 侧）和 `apps/`（原生外壳）。采集、解析、HTTP、前端都不允许出现 `if 系统 == ...`。少数几处保留在原位的系统判断（`ssh.exe` 路径、`CREATE_NO_WINDOW`、Windows 端口独占）只影响 Windows 本身的行为。
@@ -35,6 +35,7 @@ WatchMadar/
 │   ├── remote.py                登录节点上执行的全部 shell 命令（只读），一次刷新一次 SSH
 │   ├── ssh.py                   找 ssh、拼参数、执行、连接测试与错误分类
 │   ├── slurm.py                 Slurm 输出解析（纯函数，可单测）
+│   ├── job_events.py            比较两次 sacct 列表，得出任务上机 / 结束提醒（纯函数）
 │   ├── storage.py               df / du 解析（纯函数）
 │   ├── collector.py             缓存、single-flight、stale-while-revalidate、du 后台扫描
 │   ├── settings.py              采集设置：环境变量默认值 + settings.local.json

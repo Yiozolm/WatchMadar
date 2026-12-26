@@ -74,11 +74,13 @@ python server.py
 
 在页面"采集设置"里保存的 SSH 主机、用户名、端口、超时和自动刷新间隔会写入 `settings.local.json`（源码运行时在项目目录下，已加入 `.gitignore`；各平台安装版的位置见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#运行模式与文件位置)），下次启动时自动生效，并且**优先于上面的环境变量**。删除该文件即可恢复为环境变量 / 默认值；文件位置可用 `MADAR_SETTINGS_FILE` 修改。
 
-后端只执行只读命令（全部集中在 `core/watchmadar/remote.py`）：`scontrol show node`、`squeue`、`sprio`、`sshare`、`sacctmgr show assoc`、`sacctmgr show qos`、`df`、集群配额脚本 `/apps/rc_util/admin_tools/scripts/user_disk_usage.sh`（每 5 分钟同步一次个人主目录与各项目配额），以及对家目录各一级子目录执行的受控并发 `du`（单目录 120 秒超时并记录超时项，后台运行，每 30 分钟最多一次）。GPU 卡片上的占用来自 Slurm 的 GPU 分配信息；登录节点无法读取计算节点的 NVML，所以已用显存、温度和实际利用率显示为 `—`，不会用演示值冒充实时值。显存一栏显示的是该型号的单卡总显存（H200 为 141 GB，取自官方硬件规格）。
+后端只执行只读命令（全部集中在 `core/watchmadar/remote.py`）：`scontrol show node`、`squeue`、`sprio`、`sshare`、`sacct`（只查自己的任务）、`sacctmgr show assoc`、`sacctmgr show qos`、`df`、集群配额脚本 `/apps/rc_util/admin_tools/scripts/user_disk_usage.sh`（每 5 分钟同步一次个人主目录与各项目配额），以及对家目录各一级子目录执行的受控并发 `du`（单目录 120 秒超时并记录超时项，后台运行，每 30 分钟最多一次）。GPU 卡片上的占用来自 Slurm 的 GPU 分配信息；登录节点无法读取计算节点的 NVML，所以已用显存、温度和实际利用率显示为 `—`，不会用演示值冒充实时值。显存一栏显示的是该型号的单卡总显存（H200 为 141 GB，取自官方硬件规格）。
 
 存储页同时展示个人主目录配额与项目共享存储 `/dpc`：当集群提供 `user_disk_usage.sh` 时，直接显示主目录及各项目（如 `kuex0095`、`teach0030`）来自 OceanStor 配额监控的真实已用空间、硬配额、软配额超限告警与同步时间，并附上整个 `/dpc` 文件系统的使用率；若集群未部署该脚本，则自动回退到 `du` 统计与默认配额视图。
 
 任务队列页默认显示 GPU 队列（`gpu`、`interactive`），可切换到 CPU 队列或全部。CPU 视图按分区汇总核心、内存和节点状态，不逐个列出节点；哪些是纯 CPU 分区由节点有没有 GPU 自动判断，不写死分区名。总览、空闲 GPU 提醒、排队阶梯和托盘只统计 GPU 分区，不受 CPU 任务影响。
+
+任务提醒（可在"采集设置"里关闭）覆盖自己在 GPU 与 CPU 分区的任务：排队的任务上机，以及任务结束或异常退出时通知，结果以 `sacct` 的记录为准。数组任务只在开始、首次异常、全部结束时各提醒一次；同一次刷新里同类提醒超过 3 条时合并为一条。两次刷新之间就提交并成功跑完的任务不提醒；程序没有运行时结束的任务不会补报。
 
 连接失败时页面显示"未连接"和失败原因，不会回退到演示数据。
 

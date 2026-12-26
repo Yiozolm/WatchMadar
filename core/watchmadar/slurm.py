@@ -1491,6 +1491,71 @@ def classify_history_diagnosis(
     return "healthy"
 
 
+_RECENT_JOB_ID_RE = re.compile(r"^(\d+)(?:_(?:\d+|\[.*))?$")
+_TRES_NODE_RE = re.compile(r"(?:^|,)node=(\d+)")
+_WAITING_JOB_STATES = {"PENDING", "CONFIGURING", "REQUEUED"}
+
+
+def parse_recent_jobs(lines: list[str]) -> list[dict] | None:
+    """The user's own jobs from the probe's ``sacct`` listing, one entry per job or array task.
+
+    ``phase`` is ``pending``, ``running`` or how the job ended: ``completed``,
+    ``cancelled``, ``oom``, ``timeout``, ``node_fail``, ``preempted`` or ``failed``.
+    Array tasks that never started share one row (``4815800_[2-6]``, ``tasks`` = 5).
+    Returns ``None`` if sacct did not answer, which is not the same as "no jobs".
+    """
+    if "SACCT|ok" not in lines:
+        return None
+    rows: dict[str, list[str]] = {}
+    oom_steps: dict[str, int | None] = {}
+    for line in lines:
+        parts = line.split("|", 8)
+        if len(parts) < 9:
+            continue
+        job_id, _, step = parts[0].strip().partition(".")
+        # The components of a heterogeneous job are "123+0", "123+1", ...; the first stands for the job.
+        job_id, _, component = job_id.partition("+")
+        if component not in {"", "0"} or not _RECENT_JOB_ID_RE.match(job_id):
+            continue
+        if not step:
+            rows[job_id] = parts
+        elif normalize_sacct_state(parts[1]) == "OUT_OF_MEMORY":
+            oom_steps[job_id] = parse_slurm_mem_bytes(parts[6])
+
+    jobs = []
+    for job_id, (_, state_raw, exit_code, elapsed, cpus, tres, _, node, name) in rows.items():
+        state = normalize_sacct_state(state_raw)
+        if job_id in oom_steps and state in {"FAILED", "CANCELLED"}:
+            state = "OUT_OF_MEMORY"
+        if state in _ACTIVE_JOB_STATES:
+            phase = "pending" if state in _WAITING_JOB_STATES else "running"
+        else:
+            exit_status, exit_signal = parse_exit_code(exit_code)
+            phase = classify_history_diagnosis(state, exit_status, exit_signal, 0, 0, 0.0, None, None)
+            phase = "completed" if phase == "healthy" else phase
+        gpus, mig_slices = _job_gpus_from_tres(tres)
+        node_count = _TRES_NODE_RE.search(tres)
+        max_rss = oom_steps.get(job_id)
+        jobs.append({
+            "id": job_id,
+            "array": job_id.partition("_")[0] if "_" in job_id else "",
+            "tasks": array_task_count(re.sub(r"%\d+\]$", "]", job_id)),
+            "name": name.strip() or job_id,
+            "state": state,
+            "phase": phase,
+            "exit_code": exit_code.strip() or "0:0",
+            "elapsed": elapsed.strip(),
+            "ran": bool(parse_slurm_seconds(elapsed)),
+            "node": "" if node.strip() in {"None assigned", "(null)"} else node.strip(),
+            "gpus": gpus,
+            "mig_slices": mig_slices,
+            "cpus": to_int(cpus, 0),
+            "mem_gb": round(_mem_mb_from_tres(tres) / 1024.0 / (int(node_count.group(1)) if node_count else 1), 1),
+            "max_rss_gb": round(max_rss / 1024.0 ** 3, 1) if max_rss else None,
+        })
+    return jobs
+
+
 def _job_numeric_sort_key(job_id: str) -> tuple[int, int]:
     base, _, task = job_id.partition("_")
     return (to_int(base, 0), to_int(task, 0))

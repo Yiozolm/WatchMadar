@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Fake sacct: prints canned accounting rows from $FAKE_CLUSTER_DATA/sacct.txt.
+# Fake sacct: prints canned accounting rows from $FAKE_CLUSTER_DATA/sacct.txt,
+# reduced to the columns of --format and to the jobs or arrays of -j.
 D="${FAKE_CLUSTER_DATA:?FAKE_CLUSTER_DATA is not set}"
-target_jid=""
-fmt=""
+COLUMNS_IN_FILE="JobID,JobName,Account,Partition,QOS,State,ExitCode,Elapsed,ElapsedRaw,Timelimit,ReqMem,AllocCPUS,AllocNodes,AllocTRES,MaxRSS,TotalCPU,Start,End,NodeList,WorkDir"
+ids=""
+fmt="$COLUMNS_IN_FILE"
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "-j" ]; then
-    target_jid="$arg"
+    ids="$arg"
   fi
   case "$arg" in
     --format=*) fmt="${arg#--format=}" ;;
@@ -18,8 +20,16 @@ if [[ "$fmt" == *"SubmitLine"* ]]; then
   exit 0
 fi
 
-if [ -n "$target_jid" ]; then
-  awk -F'|' -v id="$target_jid" '$1 == id || index($1, id ".") == 1 { print }' "$D/sacct.txt" | sed "s|__FAKE_HOME__|$HOME|g"
-else
-  sed "s|__FAKE_HOME__|$HOME|g" "$D/sacct.txt"
-fi
+awk -F'|' -v OFS='|' -v have="$COLUMNS_IN_FILE" -v want="$fmt" -v ids="$ids" '
+  BEGIN {
+    n = split(have, names, ","); for (i = 1; i <= n; i++) column[names[i]] = i
+    m = split(want, wanted, ",")
+    k = split(ids, list, ","); for (i = 1; i <= k; i++) asked[list[i]] = 1
+  }
+  {
+    job = $1; sub(/\..*/, "", job); array = job; sub(/_.*/, "", array)
+    if (k && !(job in asked) && !(array in asked)) next
+    line = ""
+    for (i = 1; i <= m; i++) line = line (i > 1 ? OFS : "") $(column[wanted[i]])
+    print line
+  }' "$D/sacct.txt" | sed "s|__FAKE_HOME__|$HOME|g"

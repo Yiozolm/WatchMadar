@@ -23,7 +23,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from . import history_db, platforms, remote, settings
+from . import history_db, job_events, platforms, remote, settings
 from .slurm import (
     build_cpu_payload,
     build_priority_payload,
@@ -36,6 +36,7 @@ from .slurm import (
     parse_nodes,
     parse_partitions,
     parse_priority_config,
+    parse_recent_jobs,
     parse_sacct_history,
     parse_sprio,
     parse_sshare,
@@ -155,16 +156,25 @@ _EVENTS_LOCK = threading.Lock()
 _EVENT_SEQ = 0
 _RECENT_EVENTS: deque[dict] = deque(maxlen=40)
 _GPU_ALERT_COOLDOWN = 180.0
+_SACCT_MISSES_BEFORE_ALERT = 10
 _DESKTOP_POLL_LOCK = threading.Lock()
 _LAST_DESKTOP_POLL_AT = 0.0
-_WATCH_STATE: dict = {
-    "initialized": False,
-    "user": "",
-    "my_jobs": {},
-    "prev_usable_idle": None,
-    "last_gpu_alert_at": 0.0,
-    "alerted_quotas": set(),
-}
+
+
+def _new_watch_state() -> dict:
+    """What the notifications compare the next probe with; see :func:`_evaluate_notification_events`."""
+    return {
+        "initialized": False,
+        "user": "",
+        "jobs": None,  # state of job_events.compare(); None: the next listing is the baseline
+        "sacct_misses": 0,
+        "prev_usable_idle": None,
+        "last_gpu_alert_at": 0.0,
+        "alerted_quotas": set(),
+    }
+
+
+_WATCH_STATE: dict = _new_watch_state()
 JOB_LIST_LIMIT = 300  # jobs sent to the browser, before own/group jobs are appended
 # CPU jobs, per state: running ones alone can exceed JOB_LIST_LIMIT and would push out every pending job.
 CPU_JOB_LIST_LIMIT = 500
@@ -719,6 +729,7 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         need_static=need_static,
         need_init_fs=need_init_fs,
         need_quota=need_quota,
+        need_recent_jobs=settings.CURRENT.notify_jobs,
     )
 
     probe_started = time.monotonic()
@@ -852,6 +863,8 @@ def _collect_ssh_metrics(force_du: bool = False, force_static: bool = False) -> 
         "cpu": cpu_payload,
         "storage": storage,
         "priority": priority_payload,
+        # For the notifications only; removed before the payload is stored or sent.
+        "recent_jobs": parse_recent_jobs(sections["recent_jobs"]),
     }
 
 
@@ -889,14 +902,7 @@ def update_settings(data: dict) -> dict:
             _HISTORY_CACHE.clear()
         with _EVENTS_LOCK:
             _RECENT_EVENTS.clear()
-            _WATCH_STATE.update({
-                "initialized": False,
-                "user": "",
-                "my_jobs": {},
-                "prev_usable_idle": None,
-                "last_gpu_alert_at": 0.0,
-                "alerted_quotas": set(),
-            })
+            _WATCH_STATE.update(_new_watch_state())
     elif scan_dirs_changed:
         allowed = set(current_scan_dirs)
         with _PROJECT_DU_LOCK:
@@ -980,8 +986,9 @@ def _run_probe_singleflight(force_du: bool = False, force_static: bool = False) 
         except (OSError, json.JSONDecodeError, RuntimeError) as exc:
             payload = disconnected_payload(str(exc))
             print(f"[madar-dashboard] SSH probe failed: {exc}")
+        recent_jobs = payload.pop("recent_jobs", None)
         if payload.get("cluster", {}).get("connected"):
-            _evaluate_notification_events(payload, gen=gen)
+            _evaluate_notification_events(payload, recent_jobs, gen=gen)
             with _CACHE_LOCK:
                 same_gen = gen == _CACHE_GEN
                 scope = history_db.scope_key()
@@ -1269,8 +1276,35 @@ def _quota_usage_pct_map(storage: dict) -> dict[str, tuple[float, bool]]:
     return out
 
 
-def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list[dict]:
-    """Compare ``payload`` against the previous snapshot and record user-facing transition events."""
+def _look_up_ended_jobs(
+    job_state: dict | None, recent_jobs: list[dict], queue: list[dict]
+) -> tuple[list[dict], set[str]]:
+    """``recent_jobs`` with the complete records of what ended, and the ids sacct gave no answer for."""
+    job_ids = job_events.to_look_up(job_state, recent_jobs, queue)
+    if not job_ids:
+        return recent_jobs, set()
+    try:
+        raw = run_remote(
+            remote.build_own_jobs_command(job_ids),
+            timeout=min(max(settings.CURRENT.ssh_timeout, 10), 15),
+        )
+        found = parse_recent_jobs(raw.splitlines())
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        found = None
+    if found is None:
+        return recent_jobs, set(job_ids)
+    found_ids = {job_events.base_id(job["id"]) for job in found}
+    return [job for job in recent_jobs if job_events.base_id(job["id"]) not in found_ids] + found, set()
+
+
+def _evaluate_notification_events(
+    payload: dict, recent_jobs: list[dict] | None = None, gen: int | None = None
+) -> list[dict]:
+    """Compare a probe with the one before and record what the user wants to hear about.
+
+    ``recent_jobs`` are the user's own jobs according to sacct. ``None`` means it
+    did not answer: the job news then waits for the next listing.
+    """
     cluster = payload.get("cluster") or {}
     if not cluster.get("connected"):
         return []
@@ -1279,18 +1313,8 @@ def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list
     if not user:
         return []
 
-    current_my_jobs: dict[str, dict] = {}
-    for job in payload.get("jobs") or []:
-        if job.get("is_mine") or job.get("owner") == user:
-            jid = str(job.get("id") or "").strip()
-            if jid:
-                current_my_jobs[jid] = {
-                    "id": jid,
-                    "name": job.get("name") or jid,
-                    "status": job.get("status") or "",
-                    "node": job.get("node") or "",
-                    "gpus": to_int(str(job.get("gpus") or 0), 0),
-                }
+    all_jobs = (payload.get("jobs") or []) + ((payload.get("cpu") or {}).get("jobs") or [])
+    my_queue = [job for job in all_jobs if job.get("is_mine")]
 
     usable_idle = max(to_int(str(cluster.get("gpu_idle") or 0), 0) - to_int(str(cluster.get("gpu_stranded") or 0), 0), 0)
     breaches = _current_quota_breaches(storage)
@@ -1299,40 +1323,36 @@ def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list
     with _EVENTS_LOCK:
         if not _WATCH_STATE["initialized"] or _WATCH_STATE["user"] != user:
             _WATCH_STATE.update({
+                **_new_watch_state(),
                 "initialized": True,
                 "user": user,
-                "my_jobs": current_my_jobs,
+                "jobs": job_events.compare(None, recent_jobs, my_queue)[0] if recent_jobs is not None else None,
                 "prev_usable_idle": usable_idle,
-                "last_gpu_alert_at": 0.0,
                 "alerted_quotas": {b[0] for b in breaches},
             })
             return []
 
-        prev_my_jobs = dict(_WATCH_STATE["my_jobs"])
+        job_state = _WATCH_STATE["jobs"]
+        sacct_misses = _WATCH_STATE["sacct_misses"]
         prev_usable_idle = _WATCH_STATE["prev_usable_idle"]
         last_gpu_alert_at = float(_WATCH_STATE["last_gpu_alert_at"])
         alerted_quotas = set(_WATCH_STATE["alerted_quotas"])
 
-    notify_jobs_on = bool(settings.CURRENT.notify_jobs)
-    disappeared_ids = (
-        [jid for jid in prev_my_jobs if jid not in current_my_jobs and is_valid_job_id(jid)]
-        if notify_jobs_on
-        else []
-    )
-
-    sacct_by_id: dict[str, dict] = {}
-    if disappeared_ids:
-        with _HISTORY_LOCK:
-            _HISTORY_CACHE.clear()
-        try:
-            sacct_raw = run_remote(
-                remote.build_sacct_jobs_command(disappeared_ids[:12]),
-                timeout=min(max(settings.CURRENT.ssh_timeout, 10), 15),
-            )
-            sacct_parsed = parse_sacct_history(sacct_raw, include_active=False)
-            sacct_by_id = {item["id"]: item for item in sacct_parsed["jobs"]}
-        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
-            sacct_by_id = {}
+    job_messages: list[dict] = []
+    if not settings.CURRENT.notify_jobs:
+        job_state, sacct_misses = None, 0  # start from a new baseline when switched on again
+    elif recent_jobs is None:
+        sacct_misses += 1
+        if sacct_misses == _SACCT_MISSES_BEFORE_ALERT:
+            job_messages.append(job_events.sacct_unavailable(sacct_misses))
+    else:
+        sacct_misses = 0
+        recent_jobs, unresolved = _look_up_ended_jobs(job_state, recent_jobs, my_queue)
+        job_state, changes = job_events.compare(job_state, recent_jobs, my_queue, unresolved)
+        job_messages = job_events.describe(changes)
+        if changes["ended"] or changes["array_failing"] or changes["array_ended"]:
+            with _HISTORY_LOCK:
+                _HISTORY_CACHE.clear()
 
     if gen is not None:
         with _CACHE_LOCK:
@@ -1345,88 +1365,7 @@ def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list
         if _WATCH_STATE["user"] != user:
             return []
 
-        if notify_jobs_on:
-            for jid, cur in current_my_jobs.items():
-                prev = prev_my_jobs.get(jid)
-                if prev and prev["status"] != "RUNNING" and cur["status"] == "RUNNING":
-                    node_zh = cur["node"] or "计算节点"
-                    node_en = cur["node"] or "compute node"
-                    emitted.append(_append_event_locked(
-                        kind="job_started",
-                        level="info",
-                        title_zh=f"▶ 任务已上机运行 · #{jid}",
-                        body_zh=f"{cur['name']} 已在 {node_zh} 启动 ({cur['gpus']} GPU)",
-                        title_en=f"▶ Job Started · #{jid}",
-                        body_en=f"{cur['name']} is now RUNNING on {node_en} ({cur['gpus']} GPU)",
-                        job_id=jid,
-                    ))
-
-            for jid in disappeared_ids:
-                prev = prev_my_jobs[jid]
-                rec = sacct_by_id.get(jid)
-                jname = (rec["name"] if rec else prev["name"]) or jid
-                if rec and rec["diagnosis"] == "oom":
-                    rss_note = (
-                        f"峰值 {rec['max_rss_gb']:.1f}/{round(rec['node_alloc_mem_gb'])}G · "
-                        if (rec["max_rss_gb"] is not None and rec["node_alloc_mem_gb"] > 0)
-                        else ""
-                    )
-                    rss_en = (
-                        f"peak {rec['max_rss_gb']:.1f}/{round(rec['node_alloc_mem_gb'])}G · "
-                        if (rec["max_rss_gb"] is not None and rec["node_alloc_mem_gb"] > 0)
-                        else ""
-                    )
-                    emitted.append(_append_event_locked(
-                        kind="job_finished",
-                        level="error",
-                        title_zh=f"⚠ 任务内存溢出 (OOM) · #{jid}",
-                        body_zh=f"{jname} 因超出内存上限终止（{rss_note}耗时 {rec['elapsed']}）",
-                        title_en=f"⚠ Job OOM Killed · #{jid}",
-                        body_en=f"{jname} exceeded memory limit ({rss_en}elapsed {rec['elapsed']})",
-                        job_id=jid,
-                    ))
-                elif rec and rec["diagnosis"] == "timeout":
-                    emitted.append(_append_event_locked(
-                        kind="job_finished",
-                        level="warn",
-                        title_zh=f"⏱ 任务达到墙钟时限 · #{jid}",
-                        body_zh=f"{jname} 运行 {rec['elapsed']} 触达 --time 时限退出",
-                        title_en=f"⏱ Job Timed Out · #{jid}",
-                        body_en=f"{jname} reached walltime limit after {rec['elapsed']}",
-                        job_id=jid,
-                    ))
-                elif rec and rec["diagnosis"] in {"failed", "node_fail"}:
-                    emitted.append(_append_event_locked(
-                        kind="job_finished",
-                        level="error",
-                        title_zh=f"⚠ 任务异常退出 ({rec['state']}) · #{jid}",
-                        body_zh=f"{jname} 退出码 {rec['exit_code']} · 运行 {rec['elapsed']}",
-                        title_en=f"⚠ Job Failed ({rec['state']}) · #{jid}",
-                        body_en=f"{jname} exited with {rec['exit_code']} after {rec['elapsed']}",
-                        job_id=jid,
-                    ))
-                elif rec and rec["state"] == "CANCELLED":
-                    emitted.append(_append_event_locked(
-                        kind="job_finished",
-                        level="info",
-                        title_zh=f"任务已取消 · #{jid}",
-                        body_zh=f"{jname} 已取消（运行 {rec['elapsed']}）",
-                        title_en=f"Job Cancelled · #{jid}",
-                        body_en=f"{jname} was cancelled (elapsed {rec['elapsed']})",
-                        job_id=jid,
-                    ))
-                else:
-                    el_zh = f"（耗时 {rec['elapsed']}）" if rec and rec.get("elapsed") else ""
-                    el_en = f" (elapsed {rec['elapsed']})" if rec and rec.get("elapsed") else ""
-                    emitted.append(_append_event_locked(
-                        kind="job_finished",
-                        level="ok",
-                        title_zh=f"✓ 任务已完成 · #{jid}",
-                        body_zh=f"{jname} 已运行结束{el_zh}",
-                        title_en=f"✓ Job Completed · #{jid}",
-                        body_en=f"{jname} finished{el_en}",
-                        job_id=jid,
-                    ))
+        emitted.extend(_append_event_locked(**message) for message in job_messages)
 
         min_gpus = int(settings.CURRENT.notify_gpu_idle_min or 0)
         if (
@@ -1475,7 +1414,8 @@ def _evaluate_notification_events(payload: dict, gen: int | None = None) -> list
                     ))
 
         _WATCH_STATE.update({
-            "my_jobs": current_my_jobs,
+            "jobs": job_state,
+            "sacct_misses": sacct_misses,
             "prev_usable_idle": usable_idle,
             "last_gpu_alert_at": last_gpu_alert_at,
             "alerted_quotas": alerted_quotas,

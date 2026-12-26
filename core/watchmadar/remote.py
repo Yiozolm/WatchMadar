@@ -9,6 +9,7 @@ shell text in one place makes it easy to review what touches the cluster.
 
 from __future__ import annotations
 
+import re
 import shlex
 
 from .slurm import is_valid_job_id
@@ -22,6 +23,8 @@ SACCT_FORMAT_FALLBACK = (
     "JobID,JobName,Account,Partition,QOS,State,ExitCode,Elapsed,ElapsedRaw,"
     "Timelimit,ReqMem,AllocCPUS,AllocNodes,AllocTRES,MaxRSS,TotalCPU,Start,End,NodeList"
 )
+# What the notifications need; the job name is last because it may contain "|".
+RECENT_JOBS_FORMAT = "JobID,State,ExitCode,Elapsed,AllocCPUS,AllocTRES,MaxRSS,NodeList,JobName"
 
 
 # The login name drives every "is this mine" decision, so try several sources
@@ -86,13 +89,34 @@ def build_project_du_command(target_path: str) -> str:
     )
 
 
-def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool | None = None) -> str:
+def _own_jobs_listing(selection: str) -> str:
+    """Shell text that lists the user's own jobs for :func:`watchmadar.slurm.parse_recent_jobs`.
+
+    Of the job steps only those that ran out of memory are kept, because their
+    job itself may just say FAILED. The last line tells an empty answer from a
+    failed query. SLURM_BITSTR_LEN=0 keeps long array task lists complete. The
+    query takes well under a second; the time limit keeps a stuck accounting
+    database from holding up the whole refresh.
+    """
+    return (
+        f'madar_r=$(SLURM_BITSTR_LEN=0 timeout 5 sacct -u "$madar_u" {selection} -n -P --format={RECENT_JOBS_FORMAT} 2>/dev/null) '
+        r'''&& { printf '%s\n' "$madar_r" | awk -F'|' '$1 !~ /\./ || $2 ~ /^OUT_OF_ME/'; echo 'SACCT|ok'; }'''
+    )
+
+
+def build_probe_command(
+    need_static: bool,
+    need_init_fs: bool,
+    need_quota: bool | None = None,
+    need_recent_jobs: bool = False,
+) -> str:
     """The shell text of one refresh.
 
     ``need_static`` adds the slow-changing partition, priority-config and QoS
     queries; ``need_init_fs`` adds the one-time $HOME / project storage probe;
     ``need_quota`` runs the cluster's fast user/project quota banner script
-    (defaults to ``need_init_fs`` when omitted).
+    (defaults to ``need_init_fs`` when omitted); ``need_recent_jobs`` lists the
+    user's own jobs of the last day, for the start and end notifications.
     """
     if need_quota is None:
         need_quota = need_init_fs
@@ -129,6 +153,8 @@ def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool 
         )
     if need_quota:
         parts.append(QUOTA_COMMAND + r''' >"$madar_d/quota" 2>/dev/null & ''')
+    if need_recent_jobs:
+        parts.append(f'({_own_jobs_listing("-S now-1days")}) >"$madar_d/recent" & ')
 
     parts.append(
         r'''wait; '''
@@ -150,6 +176,8 @@ def build_probe_command(need_static: bool, need_init_fs: bool, need_quota: bool 
         parts.append(r'''; printf '__MADAR_STORAGE__\n'; cat "$madar_d/storage" 2>/dev/null''')
     if need_quota:
         parts.append(r'''; printf '__MADAR_QUOTA__\n'; cat "$madar_d/quota" 2>/dev/null''')
+    if need_recent_jobs:
+        parts.append(r'''; printf '__MADAR_RECENT__\n'; cat "$madar_d/recent" 2>/dev/null''')
     parts.append("; true")
     probe_command = "".join(parts)
     return probe_command
@@ -159,7 +187,7 @@ def split_sections(raw: str) -> dict[str, list[str]]:
     """Split the probe's output at its marker lines into lists of lines."""
     sections = {
         "partitions": [], "nodes": [], "queue": [], "sprio": [], "sshare": [], "prio_cfg": [],
-        "qos": [], "my_qos": [], "my_jobs": [], "assoc": [], "storage": [], "quota": [],
+        "qos": [], "my_qos": [], "my_jobs": [], "assoc": [], "storage": [], "quota": [], "recent_jobs": [],
     }
     marker_map = {
         "__MADAR_PARTITIONS__": "partitions",
@@ -174,6 +202,7 @@ def split_sections(raw: str) -> dict[str, list[str]]:
         "__MADAR_ASSOC__": "assoc",
         "__MADAR_STORAGE__": "storage",
         "__MADAR_QUOTA__": "quota",
+        "__MADAR_RECENT__": "recent_jobs",
     }
     current = None
     for line in raw.splitlines():
@@ -198,25 +227,11 @@ def build_sacct_history_command(days: int = 7) -> str:
     )
 
 
-def build_sacct_jobs_command(job_ids: list[str]) -> str:
-    """Read-only ``sacct`` query resolving exit status and peak RSS for specific finished own jobs."""
-    cleaned: list[str] = []
-    for raw_id in job_ids:
-        norm = (raw_id or "").strip()
-        if not is_valid_job_id(norm):
-            raise ValueError(f"invalid job id: {raw_id!r}")
-        if norm not in cleaned:
-            cleaned.append(norm)
-    if not cleaned:
-        raise ValueError("job_ids must not be empty")
-    joined = ",".join(cleaned[:12])
-    return (
-        USER_PROBE_COMMAND
-        + r'''printf '__MADAR_SACCT__\n'; '''
-        + f'sacct -j {shlex.quote(joined)} -u "$madar_u" -n -P --format={SACCT_FORMAT} 2>/dev/null '
-        + f'|| sacct -j {shlex.quote(joined)} -u "$madar_u" -n -P --format={SACCT_FORMAT_FALLBACK} 2>/dev/null; '
-        + "true"
-    )
+def build_own_jobs_command(job_ids: list[str]) -> str:
+    """Read-only ``sacct`` query for some of the user's own jobs, however old; arrays with all their tasks."""
+    if not job_ids or not all(re.fullmatch(r"[0-9]+", job_id) for job_id in job_ids):
+        raise ValueError(f"invalid job ids: {job_ids!r}")
+    return USER_PROBE_COMMAND + _own_jobs_listing(f"-j {','.join(job_ids)}") + "; true"
 
 
 def build_job_inspect_command(job_id: str, max_bytes: int = 65536) -> str:

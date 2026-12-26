@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -248,6 +249,8 @@ class MigNodeTest(unittest.TestCase):
 
     def test_slices_of_past_jobs_are_not_counted_as_cards(self):
         tres = "billing=2,cpu=2,gres/gpu:nvidia_h200_1g.18gb=2,gres/gpu=2,mem=8G,node=1"
+        recent = slurm.parse_recent_jobs([f"1|RUNNING|0:0|10:00:00|2|{tres}||gpu-11|slices", "SACCT|ok"])
+        self.assertEqual((recent[0]["gpus"], recent[0]["mig_slices"]), (0, 2))
         row = f"1|slices|acc|gpu|normal|COMPLETED|0:0|10:00:00|36000|1-00:00:00|8G|2|1|{tres}||01:00:00|2026-12-01T00:00:00|2026-12-01T10:00:00|gpu-11|/w"
         history = slurm.parse_sacct_history("__MADAR_SACCT__\n" + row, include_active=False)
         self.assertEqual((history["jobs"][0]["gpus"], history["jobs"][0]["mig_slices"], history["jobs"][0]["gpu_hours"]), (0, 2, 0.0))
@@ -626,6 +629,29 @@ class RemoteCommandTest(unittest.TestCase):
         self.assertIn("__MADAR_STORAGE__", full)
         self.assertIn("__MADAR_QUOTA__", full)
         self.assertTrue(full.endswith("; true"))
+        # The own jobs are only listed for the notifications.
+        self.assertNotIn("sacct ", full)
+        recent = remote.build_probe_command(need_static=False, need_init_fs=False, need_recent_jobs=True)
+        self.assertIn('sacct -u "$madar_u" -S now-1days -n -P', recent)
+        self.assertIn("__MADAR_RECENT__", recent)
+
+    def test_own_jobs_command_only_takes_plain_ids(self):
+        self.assertIn('sacct -u "$madar_u" -j 4814820,4815800 -n -P', remote.build_own_jobs_command(["4814820", "4815800"]))
+        for bad in ([], [""], ["4815800_[2-6]"], ["1;id"], ["1", "$(id)"]):
+            with self.subTest(ids=bad), self.assertRaises(ValueError):
+                remote.build_own_jobs_command(bad)
+
+    @unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")
+    def test_own_jobs_listing_runs_in_a_plain_shell(self):
+        env = {**os.environ, "PATH": f"{DATA.parent / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_CLUSTER_DATA": str(DATA)}
+        run = subprocess.run(
+            ["sh", "-c", remote.build_own_jobs_command(["4814820", "4815160"])],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        jobs = {job["id"]: job for job in slurm.parse_recent_jobs(run.stdout.splitlines())}
+        self.assertEqual({job_id: job["phase"] for job_id, job in jobs.items()}, {"4815160": "running", "4814820": "oom"})
+        self.assertEqual((jobs["4814820"]["max_rss_gb"], jobs["4814820"]["mem_gb"]), (127.8, 128.0))
 
     def test_du_command_bounds_concurrency_and_marks_timeouts(self):
         self.assertNotIn("&)", remote.DU_COMMAND)
@@ -678,6 +704,35 @@ class RemoteCommandTest(unittest.TestCase):
         for bad_id in ("", "4815800_[2-6]", "123;id", "../123", "abc", "-5"):
             with self.assertRaises(ValueError):
                 remote.build_job_inspect_command(bad_id)
+
+
+class RecentJobsTest(unittest.TestCase):
+    def test_no_answer_is_not_the_same_as_no_jobs(self):
+        self.assertIsNone(slurm.parse_recent_jobs([]))
+        self.assertIsNone(slurm.parse_recent_jobs(["10|RUNNING|0:0|00:10:00|8|cpu=8||node-1|train"]))
+        self.assertEqual(slurm.parse_recent_jobs(["SACCT|ok"]), [])
+
+    def test_rows(self):
+        jobs = slurm.parse_recent_jobs([
+            "10|CANCELLED by 1000|0:0|00:00:00|0|||None assigned|a|b",
+            "11|FAILED|1:0|01:00:00|16|cpu=16,mem=128G,node=2,gres/gpu=4||node-[1-2]|train",
+            "11.batch|OUT_OF_MEMORY|0:125|01:00:00|8|cpu=8,mem=64G,node=1|66060288K|node-1|batch",
+            "12_[0-9,20%4]|PENDING|0:0|00:00:00|8|||None assigned|sweep",
+            "12_10|RUNNING|0:0|00:05:00|8|cpu=8,mem=16G,node=1||node-3|sweep",
+            "13+0|COMPLETED|0:0|00:05:00|8|cpu=8,mem=16G,node=1||node-3|het",
+            "13+1|COMPLETED|0:0|00:05:00|8|cpu=8,mem=16G,node=1||node-4|het",
+            "too|short",
+            "SACCT|ok",
+        ])
+        self.assertEqual([(job["id"], job["array"], job["phase"], job["tasks"]) for job in jobs], [
+            ("10", "", "cancelled", 1),
+            ("11", "", "oom", 1),  # the job says FAILED, its step says why
+            ("12_[0-9,20%4]", "12", "pending", 11),
+            ("12_10", "12", "running", 1),
+            ("13", "", "completed", 1),
+        ])
+        self.assertEqual((jobs[0]["name"], jobs[0]["node"], jobs[0]["ran"]), ("a|b", "", False))
+        self.assertEqual((jobs[1]["gpus"], jobs[1]["mem_gb"], jobs[1]["max_rss_gb"]), (4, 64.0, 63.0))
 
 
 class JobHistoryAndInspectTest(unittest.TestCase):
@@ -809,88 +864,115 @@ class JobHistoryAndInspectTest(unittest.TestCase):
         self.assertFalse(bad_insp["ok"])
         self.assertEqual(bad_insp["error_kind"], "invalid")
 
-    def test_sacct_jobs_command_and_notification_event_transitions(self):
-        cmd = remote.build_sacct_jobs_command(["4814820", "4813990", "4814820"])
-        self.assertIn("sacct -j 4814820,4813990 -u", cmd)
-        with self.assertRaises(ValueError):
-            remote.build_sacct_jobs_command([])
-        with self.assertRaises(ValueError):
-            remote.build_sacct_jobs_command(["4815800_[2-6]"])
 
-        saved_watch = dict(collector._WATCH_STATE)
-        saved_watch["my_jobs"] = dict(collector._WATCH_STATE["my_jobs"])
-        saved_watch["alerted_quotas"] = set(collector._WATCH_STATE["alerted_quotas"])
-        saved_events = list(collector._RECENT_EVENTS)
-        saved_seq = collector._EVENT_SEQ
-        saved_notify = (
-            settings.CURRENT.notify_jobs,
-            settings.CURRENT.notify_gpu_idle_min,
-            settings.CURRENT.notify_quota,
+class NotificationTest(unittest.TestCase):
+    """What the collector makes of a probe; the comparison itself is in test_job_events.py."""
+
+    def setUp(self):
+        for target, attribute, value in (
+            (collector, "_WATCH_STATE", collector._new_watch_state()),
+            (settings.CURRENT, "notify_jobs", True),
+            (settings.CURRENT, "notify_gpu_idle_min", 0),
+            (settings.CURRENT, "notify_quota", False),
+        ):
+            patch = mock.patch.object(target, attribute, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(collector._RECENT_EVENTS.clear)
+
+    def look(self, *rows: str, jobs=(), cpu_jobs=(), remote_answer=None, **payload):
+        """Evaluate one probe. ``rows`` are "id|state|exit code"; None instead of rows: sacct did not answer."""
+        listed = None if rows == (None,) else self.listing(*rows)
+        snapshot = {
+            "cluster": {"connected": True, "gpu_idle": 0, "gpu_stranded": 0}, "nodes": [], "storage": {"user": "me"},
+            "jobs": list(jobs), "cpu": {"jobs": list(cpu_jobs)}, **payload,
+        }
+        with mock.patch.object(collector, "run_remote", side_effect=[remote_answer]) as self.run_mock:
+            return collector._evaluate_notification_events(snapshot, listed)
+
+    @staticmethod
+    def lines(*rows: str) -> list[str]:
+        full = [row.split("|") for row in rows]
+        return [f"{i}|{state}|{code}|01:00:00|8|cpu=8,mem=64G,node=1||node-1|train" for i, state, code in full] + ["SACCT|ok"]
+
+    def listing(self, *rows: str) -> list[dict]:
+        return slurm.parse_recent_jobs(self.lines(*rows))
+
+    def test_job_gpu_and_quota_events_of_one_probe(self):
+        settings.CURRENT.notify_gpu_idle_min = 2
+        settings.CURRENT.notify_quota = True
+        self.assertEqual(self.look(
+            "4815900|PENDING|0:0", "4814820|RUNNING|0:0",
+            cluster={"connected": True, "gpu_idle": 1, "gpu_stranded": 0},
+            storage={"user": "me", "home_used_gb": 30.0, "home_quota_gb": 50.0},
+        ), [])
+        emitted = self.look(
+            "4815900|RUNNING|0:0", "4814820|OUT_OF_MEMORY|0:125",
+            cluster={"connected": True, "gpu_idle": 4, "gpu_stranded": 1},
+            nodes=[{"name": "gpu-01", "mode": "normal", "total": 8, "allocated": 4, "stranded_gpus": 1}],
+            storage={
+                "user": "me", "home_used_gb": 46.5, "home_quota_gb": 50.0,
+                "project": {"quotas": [{"name": "kuex0095", "used_tb": 1.72, "quota_tb": 2.0, "over_soft": True}]},
+            },
         )
-        try:
-            collector._RECENT_EVENTS.clear()
-            collector._WATCH_STATE.update({
-                "initialized": False,
-                "user": "",
-                "my_jobs": {},
-                "prev_usable_idle": None,
-                "last_gpu_alert_at": 0.0,
-                "alerted_quotas": set(),
-            })
-            settings.CURRENT.notify_jobs = True
-            settings.CURRENT.notify_gpu_idle_min = 2
-            settings.CURRENT.notify_quota = True
+        self.assertEqual([event["kind"] for event in emitted],
+                         ["job_started", "job_finished", "gpu_available", "quota_alert", "quota_alert"])
+        self.assertIn("node-1", emitted[0]["body_zh"])
+        self.assertEqual(emitted[1]["level"], "error")
+        self.assertIn("OOM", emitted[1]["title_zh"])
+        self.assertIn("gpu-01×3", emitted[2]["body_zh"])
+        self.assertIn("93.0%", emitted[3]["body_zh"])
+        self.assertIn("/dpc/kuex0095", emitted[4]["body_zh"])
+        self.assertEqual(list(collector._RECENT_EVENTS)[-5:], emitted)
+        self.run_mock.assert_not_called()
 
-            # First connected snapshot seeds baseline without emitting alerts
-            snap1 = {
-                "cluster": {"connected": True, "gpu_idle": 1, "gpu_stranded": 0},
-                "nodes": [{"name": "gpu-01", "mode": "normal", "total": 8, "allocated": 7, "stranded_gpus": 0}],
-                "storage": {"user": "100012345", "home_used_gb": 30.0, "home_quota_gb": 50.0},
-                "jobs": [
-                    {"id": "4815900", "name": "llama-ft", "owner": "100012345", "is_mine": True, "status": "PENDING", "node": "", "gpus": 4},
-                    {"id": "4814820", "name": "qwen-72b-sft", "owner": "100012345", "is_mine": True, "status": "RUNNING", "node": "gpu-04", "gpus": 4},
-                ],
-            }
-            self.assertEqual(collector._evaluate_notification_events(snap1), [])
+    def test_a_job_that_left_the_listing_is_looked_up(self):
+        """After a weekend asleep, what ended on Saturday is older than the one-day listing."""
+        self.look("1|RUNNING|0:0", "2|RUNNING|0:0")
+        found = "\n".join(["USER|me", *self.lines("1|FAILED|1:0")])
+        emitted = self.look("2|RUNNING|0:0", remote_answer=found)
+        self.assertIn(" -j 1 ", self.run_mock.call_args.args[0])
+        self.assertEqual([event["title_zh"] for event in emitted], ["⚠ 任务异常退出 (FAILED) · #1"])
+        self.assertEqual(self.look("2|RUNNING|0:0"), [])
+        self.run_mock.assert_not_called()
 
-            # Second snapshot: 4815900 starts RUNNING, 4814820 disappears (OOM in sacct),
-            # usable idle GPUs rise from 1 -> 3 (>=2), $HOME crosses 90% and /dpc/kuex0095 hits over_soft.
-            snap2 = {
-                "cluster": {"connected": True, "gpu_idle": 4, "gpu_stranded": 1},
-                "nodes": [{"name": "gpu-01", "mode": "normal", "total": 8, "allocated": 4, "stranded_gpus": 1}],
-                "storage": {
-                    "user": "100012345",
-                    "home_used_gb": 46.5,
-                    "home_quota_gb": 50.0,
-                    "project": {"quotas": [{"name": "kuex0095", "used_tb": 1.72, "quota_tb": 2.0, "over_soft": True}]},
-                },
-                "jobs": [
-                    {"id": "4815900", "name": "llama-ft", "owner": "100012345", "is_mine": True, "status": "RUNNING", "node": "gpu-02", "gpus": 4},
-                ],
-            }
-            fake_sacct = "USER|100012345\n__MADAR_SACCT__\n" + fixture("sacct.txt")
-            with mock.patch.object(collector, "run_remote", return_value=fake_sacct) as run_mock:
-                emitted = collector._evaluate_notification_events(snap2)
-                run_mock.assert_called_once()
+    def test_an_array_summary_counts_tasks_older_than_the_listing(self):
+        self.look("5_1|COMPLETED|0:0", "5_2|RUNNING|0:0")
+        everything = "\n".join(self.lines("5_0|FAILED|2:0", "5_1|COMPLETED|0:0", "5_2|COMPLETED|0:0"))
+        emitted = self.look("5_2|COMPLETED|0:0", remote_answer=everything)
+        self.assertEqual([event["body_zh"] for event in emitted], ["train：2 个完成、1 个异常。异常：_0 (退出码 2:0)"])
 
-            kinds = [ev["kind"] for ev in emitted]
-            self.assertEqual(kinds, ["job_started", "job_finished", "gpu_available", "quota_alert", "quota_alert"])
-            self.assertIn("gpu-02", emitted[0]["body_zh"])
-            self.assertEqual(emitted[1]["level"], "error")
-            self.assertIn("OOM", emitted[1]["title_zh"])
-            self.assertIn("gpu-01×3", emitted[2]["body_zh"])
-            self.assertIn("93.0%", emitted[3]["body_zh"])
-            self.assertIn("/dpc/kuex0095", emitted[4]["body_zh"])
-        finally:
-            collector._WATCH_STATE.update(saved_watch)
-            collector._RECENT_EVENTS.clear()
-            collector._RECENT_EVENTS.extend(saved_events)
-            collector._EVENT_SEQ = saved_seq
-            (
-                settings.CURRENT.notify_jobs,
-                settings.CURRENT.notify_gpu_idle_min,
-                settings.CURRENT.notify_quota,
-            ) = saved_notify
+    def test_news_waits_while_sacct_does_not_answer(self):
+        self.look("1|RUNNING|0:0")
+        for _ in range(3):
+            self.assertEqual(self.look(None), [])
+        # The listing came back, but not the look-up of the job that is missing in it.
+        self.assertEqual(self.look(remote_answer="USER|me\n"), [])
+        emitted = self.look("2|FAILED|1:0", remote_answer=RuntimeError("SSH command failed"))
+        self.assertEqual([event["title_zh"] for event in emitted], ["⚠ 任务异常退出 (FAILED) · #2"])
+        emitted = self.look("1|TIMEOUT|0:15", "2|FAILED|1:0")
+        self.assertEqual([event["title_zh"] for event in emitted], ["⏱ 任务达到墙钟时限 · #1"])
+
+    def test_a_long_silence_of_sacct_is_reported_once(self):
+        self.look("1|RUNNING|0:0")
+        kinds = [event["kind"] for _ in range(25) for event in self.look(None)]
+        self.assertEqual(kinds, ["job_watch_paused"])
+
+    def test_switching_the_notifications_on_again_reports_nothing_old(self):
+        self.look("1|RUNNING|0:0")
+        settings.CURRENT.notify_jobs = False
+        self.assertEqual(self.look(None), [])
+        settings.CURRENT.notify_jobs = True
+        self.assertEqual(self.look("1|FAILED|1:0", "2|RUNNING|0:0"), [])
+        self.assertEqual(len(self.look("1|FAILED|1:0", "2|FAILED|1:0")), 1)
+
+    def test_waiting_jobs_come_from_both_queues_but_only_own_ones(self):
+        def waiting(job_id, mine=True):
+            return {"id": job_id, "status": "PENDING", "is_mine": mine}
+
+        self.look(jobs=[waiting("1"), waiting("3", mine=False)], cpu_jobs=[waiting("2")])
+        emitted = self.look("1|RUNNING|0:0", "2|RUNNING|0:0", "3|RUNNING|0:0")
+        self.assertEqual([event["job_id"] for event in emitted], ["1", "2"])
 
 
 if __name__ == "__main__":
