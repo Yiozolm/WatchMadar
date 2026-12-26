@@ -247,7 +247,9 @@ def build_job_inspect_command(job_id: str, max_bytes: int = 65536) -> str:
         + r'''madar_u_short=${madar_u%%@*}; '''
         r'''madar_d=$(mktemp -d /tmp/madar.XXXXXX 2>/dev/null || mktemp -d); '''
         r'''trap 'rm -rf "$madar_d"' EXIT INT TERM; '''
-        r'''scontrol show job -o "$madar_jid" 2>/dev/null >"$madar_d/scontrol" & '''
+        # Only a record counts: for an ended task of an unfinished array, scontrol
+        # says "Job 4815800_1 not found" on stdout, which is not another user's job.
+        r'''scontrol show job -o "$madar_jid" 2>/dev/null | grep '^JobId=' >"$madar_d/scontrol" & '''
         + f'(sacct -j "$madar_jid" -u "$madar_u" -n -P --format={SACCT_FORMAT} 2>/dev/null '
         + f'|| sacct -j "$madar_jid" -u "$madar_u" -n -P --format={SACCT_FORMAT_FALLBACK} 2>/dev/null) >"$madar_d/sacct" & '
         + r'''sacct -j "$madar_jid" -u "$madar_u" -n -P --format=JobID,StdOut,StdErr,SubmitLine 2>/dev/null >"$madar_d/sacct_ext" & '''

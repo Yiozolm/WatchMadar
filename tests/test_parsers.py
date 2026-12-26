@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -848,6 +849,38 @@ class JobHistoryAndInspectTest(unittest.TestCase):
         self.assertTrue(parsed_ok["stdout"]["exists"])
         self.assertEqual(parsed_ok["stdout"]["text"], "step 2\ndone")
         self.assertTrue(parsed_ok["stderr"]["merged"])
+
+    @unittest.skipIf(os.name == "nt", "the fake cluster's command stubs are bash scripts")
+    def test_inspecting_an_ended_task_of_an_unfinished_array(self):
+        """scontrol says "Job 70_1 not found" on stdout then; that is not another user's job."""
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp, "data")
+            shutil.copytree(DATA, data)
+            Path(tmp, "slurm-70_1.out").write_text("epoch 3\n", encoding="utf-8")
+            with open(data / "sacct.txt", "a", encoding="utf-8", newline="\n") as rows:
+                rows.write(
+                    "70_1|sweep|kuex0095|gpu|normal|FAILED|1:0|00:10:00|600|01:00:00|64G|8|1|cpu=8,mem=64G,node=1,gres/gpu=1"
+                    f"|1G|00:20:00|2026-12-20T08:00:00|2026-12-20T08:10:00|gpu-01|{tmp}\n"
+                )
+            with open(data / "jobs_scontrol.txt", "a", encoding="utf-8", newline="\n") as records:
+                for job_id, array_id, user in ((72, 70, 100012345), (82, 80, 100023456)):
+                    records.write(f"JobId={job_id} ArrayJobId={array_id} ArrayTaskId=2 JobName=sweep UserId={user}({user}) JobState=RUNNING\n")
+            env = {**os.environ, "PATH": f"{DATA.parent / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_CLUSTER_DATA": str(data)}
+
+            def inspect(job_id: str) -> dict:
+                run = subprocess.run(
+                    ["sh", "-c", remote.build_job_inspect_command(job_id)], env=env, capture_output=True, text=True, timeout=30
+                )
+                return slurm.parse_job_inspect(remote.split_inspect_sections(run.stdout), job_id)
+
+            ended = inspect("70_1")
+            self.assertTrue(ended["ok"], ended)
+            self.assertEqual((ended["job"]["state"], ended["stdout"]["text"]), ("FAILED", "epoch 3"))
+            self.assertEqual(inspect("70_2")["job"]["state"], "RUNNING")
+            # Other users' jobs stay closed, whether scontrol still knows them or not.
+            self.assertEqual(inspect("4815201")["error_kind"], "forbidden")
+            self.assertEqual(inspect("80_2")["error_kind"], "forbidden")
+            self.assertEqual(inspect("80_1")["error_kind"], "not_found")
 
     def test_collector_history_cache_and_inspect_validation(self):
         collector._HISTORY_CACHE.clear()

@@ -6,8 +6,19 @@ case "$*" in
   "show partition -o"*|"show partitions -o"*) cat "$D/partitions.txt" ;;
   "show config"*) cat "$D/config.txt" ;;
   "show job -o "*)
-    jid="${*#show job -o }"
-    awk -v id="JobId=$jid " 'index($0, id) == 1 { print; found=1 } END { exit(found ? 0 : 1) }' "$D/jobs_scontrol.txt" | sed "s|__FAKE_HOME__|$HOME|g"
+    jid="$4"
+    awk -v jid="$jid" '
+      BEGIN { split(jid, id, "_") }
+      index($0, "JobId=" jid " ") == 1 { print; found = 1; next }
+      index($0, " ArrayJobId=" id[1] " ") {
+        array = 1
+        if (id[2] == "" || index($0, " ArrayTaskId=" id[2] " ")) { print; found = 1 }
+      }
+      END {
+        # The real one says this on stdout: the task has ended, others of its array have not.
+        if (array && !found) print "Job " jid " not found"
+        exit(found ? 0 : 1)
+      }' "$D/jobs_scontrol.txt" | sed "s|__FAKE_HOME__|$HOME|g"
     ;;
   *) echo "scontrol (fake): unsupported arguments: $*" >&2; exit 1 ;;
 esac
