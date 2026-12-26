@@ -55,6 +55,20 @@ class KeyValueTest(unittest.TestCase):
         self.assertEqual(slurm.gpu_request("gres/gpu:2"), 2)
         self.assertEqual(slurm.gpu_request("gres/gpu"), 1)
         self.assertEqual(slurm.gpu_request("N/A"), 0)
+        for value, cards, slices in (
+            ("gres/gpu:nvidia_h200:3", 3, 0),
+            ("gres/gpu:tesla_v100-sxm2-32gb:2", 2, 0),
+            ("gres/gpu:nvidia_h200", 1, 0),
+            ("gres/gpu:h200:4(IDX:0-1,3)", 4, 0),
+            ("cpu=8,gres/gpu=2", 2, 0),
+            ("gres/gpu:nvidia_h200_1g.18gb=3", 0, 3),
+            ("N/A", 0, 0),
+            ("gres/gpu:nvidia_h200_1g.18gb:2", 0, 2),
+            ("gres/gpu:nvidia_h200_1g.18gb", 0, 1),
+            ("gres/gpu:nvidia_h200:1,gres/gpu:nvidia_h200_1g.18gb:2", 1, 2),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual((slurm.gpu_request(value), slurm.mig_request(value)), (cards, slices))
 
     def test_duration_hours(self):
         self.assertEqual(slurm.parse_duration_hours("7-00:00:00"), 168.0)
@@ -200,6 +214,47 @@ class ClusterParsingTest(unittest.TestCase):
         normal = rows[0]
         self.assertEqual((normal["available"], normal["my_running"], normal["my_submitted"]), (True, 1, 3))
         self.assertIsNone(normal["max_jobs_per_user"])
+
+
+class MigNodeTest(unittest.TestCase):
+    """One card of the node is cut into seven slices; Slurm's own totals count 14 GPUs."""
+
+    NODE = (
+        "NodeName=gpu-11 Gres=gpu:nvidia_h200:7(S:0-3),gpu:nvidia_h200_1g.18gb:7(S:0) RealMemory=2000000 AllocMem=0 "
+        "State=MIXED Partitions=gpu "
+        "CfgTRES=cpu=64,mem=1920G,billing=64,gres/gpu=14,gres/gpu:nvidia_h200=7,gres/gpu:nvidia_h200_1g.18gb=7 "
+        "AllocTRES={alloc}"
+    )
+    QUEUE = (
+        "1|train|me|gpu|gres/gpu:nvidia_h200:3|1:00|RUNNING|gpu-11|None|1|x|normal|1:00:00|1|24\n"
+        "2|slices|me|gpu|gres/gpu:nvidia_h200_1g.18gb:2|1:00|RUNNING|gpu-11|None|1|x|normal|1:00:00|1|2\n"
+    )
+
+    def test_slices_are_not_counted_as_cards(self):
+        nodes, gpus = slurm.parse_nodes(self.NODE.format(alloc=""), [])
+        self.assertEqual((nodes[0]["total"], nodes[0]["allocated"], len(gpus)), (7, 0, 7))
+        self.assertEqual(nodes[0]["gres_type"], "nvidia_h200")
+        self.assertEqual(nodes[0]["mig"], [{"type": "nvidia_h200_1g.18gb", "profile": "1g.18gb", "total": 7, "allocated": 0}])
+        self.assertEqual(nodes[0]["cpus_per_gpu"], 8)  # 64 cores for 8 cards, one of them sliced
+
+    def test_slices_in_use_do_not_make_cards_busy(self):
+        jobs = slurm.parse_jobs(self.QUEUE)
+        self.assertEqual([(job["gpus"], job.get("mig_slices")) for job in jobs], [(3, None), (0, 2)])
+        nodes, gpus = slurm.parse_nodes(
+            self.NODE.format(alloc="cpu=26,mem=300G,gres/gpu=5,gres/gpu:nvidia_h200=3,gres/gpu:nvidia_h200_1g.18gb=2"), jobs
+        )
+        self.assertEqual((nodes[0]["total"], nodes[0]["allocated"], nodes[0]["mig"][0]["allocated"]), (7, 3, 2))
+        self.assertEqual([gpu["job_id"] for gpu in gpus if gpu["job_id"]], ["1", "1", "1"])
+
+    def test_slices_of_past_jobs_are_not_counted_as_cards(self):
+        tres = "billing=2,cpu=2,gres/gpu:nvidia_h200_1g.18gb=2,gres/gpu=2,mem=8G,node=1"
+        row = f"1|slices|acc|gpu|normal|COMPLETED|0:0|10:00:00|36000|1-00:00:00|8G|2|1|{tres}||01:00:00|2026-12-01T00:00:00|2026-12-01T10:00:00|gpu-11|/w"
+        history = slurm.parse_sacct_history("__MADAR_SACCT__\n" + row, include_active=False)
+        self.assertEqual((history["jobs"][0]["gpus"], history["jobs"][0]["mig_slices"], history["jobs"][0]["gpu_hours"]), (0, 2, 0.0))
+
+    def test_ordinary_nodes_have_no_slices(self):
+        nodes, _ = slurm.parse_nodes("NodeName=gpu-14 Gres=gpu:nvidia_l40s:1(S:0) State=IDLE CfgTRES=cpu=64,mem=500G,gres/gpu=1", [])
+        self.assertEqual((nodes[0]["total"], nodes[0]["gres_type"], nodes[0]["mig"]), (1, "nvidia_l40s", []))
 
 
 class CpuQueueTest(unittest.TestCase):

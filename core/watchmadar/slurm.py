@@ -12,12 +12,12 @@ import re
 
 
 _KV_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)=(.*?)(?=\s+[A-Za-z][A-Za-z0-9_]*=|$)")
-_GRES_GPU_RE = re.compile(r"gpu(?::[^:,\s]+)*:(\d+)")
 _TRES_GPU_RE = re.compile(r"(?:^|,)gres/gpu=(\d+)")
 _TRES_CPU_RE = re.compile(r"(?:^|,)cpu=(\d+)")
 _TRES_MEM_RE = re.compile(r"(?:^|,)mem=(\d+(?:\.\d+)?)([KMGTP]?)")
-_REQ_GPU_RE = re.compile(r"(?:gpu:)[^:|]+:(\d+)$")
-_REQ_GPU_SIMPLE_RE = re.compile(r"gpu:(\d+)")
+_TRES_TYPED_GPU_RE = re.compile(r"(?:^|,)gres/gpu:([^=,]+)=(\d+)")
+# Type of a MIG slice, e.g. "nvidia_h200_1g.18gb"; the digit is the slice's share in sevenths of a card.
+_MIG_TYPE_RE = re.compile(r"(?:^|[_-])((\d)g\.\d+gb\S*)$")
 _REASON_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
 _NODELIST_BRACKET_RE = re.compile(r"^([^\[\]]*)\[([0-9,\-]+)\](.*)$")
 _ARRAY_SPEC_RE = re.compile(r"_\[([0-9,\-:]+)(?:%(\d+))?\]$")
@@ -141,11 +141,6 @@ def parse_kv_line(line: str) -> dict[str, str]:
     return fields
 
 
-def _gpu_count_from_gres(gres: str) -> int:
-    match = _GRES_GPU_RE.search(gres or "")
-    return to_int(match.group(1) if match else "0")
-
-
 def _gpu_count_from_tres(tres: str) -> int:
     match = _TRES_GPU_RE.search(tres or "")
     return to_int(match.group(1) if match else "0")
@@ -166,11 +161,32 @@ def _mem_mb_from_tres(tres: str) -> int:
     return round(val * scale)
 
 
+def _gpu_entries(value: str) -> list[tuple[str, int]]:
+    """``(type, count)`` of every ``gpu[:type][:count]`` entry in a node's Gres or a job's request."""
+    entries = []
+    for item in re.sub(r"\([^)]*\)", "", value or "").split(","):  # without "(S:0-3)", the sockets
+        # Some Slurm fields write the count as "gres/gpu=2".
+        name, *rest = re.split(r"[:=]", re.sub(r"^gres[/:]", "", item.strip()))
+        if name == "gpu":
+            count = int(rest.pop()) if rest and rest[-1].isdigit() else 1
+            entries.append((":".join(rest), count))
+    return entries
+
+
+def mig_request(value: str) -> int:
+    """MIG slices in a job's GPU request."""
+    return sum(count for gpu_type, count in _gpu_entries(value) if _MIG_TYPE_RE.search(gpu_type))
+
+
 def gpu_request(value: str) -> int:
-    match = _REQ_GPU_RE.search(value or "")
-    if not match:
-        match = _REQ_GPU_SIMPLE_RE.search(value or "")
-    return max(to_int(match.group(1) if match else "0"), 1 if "gpu" in (value or "") else 0)
+    """Whole GPUs in a job's request; MIG slices are counted by :func:`mig_request`."""
+    return sum(count for gpu_type, count in _gpu_entries(value) if not _MIG_TYPE_RE.search(gpu_type))
+
+
+def _job_gpus_from_tres(tres: str) -> tuple[int, int]:
+    """Whole GPUs and MIG slices allocated to a job; Slurm's ``gres/gpu`` total counts both alike."""
+    slices = sum(int(count) for gpu_type, count in _TRES_TYPED_GPU_RE.findall(tres or "") if _MIG_TYPE_RE.search(gpu_type))
+    return max(_gpu_count_from_tres(tres) - slices, 0), slices
 
 
 def _model_from_gres(gres: str) -> str:
@@ -612,6 +628,7 @@ def parse_jobs(
         cpus = max(to_int(parts[14].strip(), 0), 0) if len(parts) > 14 else 0
         gpus_per_node = gpu_request(gres)
         total_job_gpus = gpus_per_node * node_count
+        mig_slices = mig_request(gres) * node_count
         task_count = array_task_count(job_id) if status != "RUNNING" else 1
 
         base_job_id = job_id.split("_")[0]
@@ -681,6 +698,8 @@ def parse_jobs(
             "eligible": eligible,
             "prio_breakdown": prio_breakdown,
         })
+        if mig_slices:
+            jobs[-1]["mig_slices"] = mig_slices
     return jobs
 
 
@@ -694,7 +713,7 @@ def split_jobs_by_kind(jobs: list[dict], node_partitions: dict[str, dict]) -> tu
     cpu_jobs: list[dict] = []
     for job in jobs:
         kinds = {node_partitions[p]["kind"] for p in job["partition"].split(",") if p in node_partitions}
-        is_gpu = "gpu" in kinds if kinds else job["gpus"] > 0
+        is_gpu = "gpu" in kinds if kinds else (job["gpus"] > 0 or "mig_slices" in job)
         (gpu_jobs if is_gpu else cpu_jobs).append(job)
     return gpu_jobs, cpu_jobs
 
@@ -1239,6 +1258,42 @@ def build_cpu_payload(
     }
 
 
+def _node_gpus(gres: str, cfg_tres: str, alloc_tres: str) -> dict:
+    """Whole cards and MIG slices of one node.
+
+    Slurm's ``gres/gpu`` totals count a slice of a card like a whole one, so
+    the slices are taken out of them. ``share_count`` is the number of physical
+    cards, sliced ones included.
+    """
+    entries = _gpu_entries(gres)
+    allocated_by_type = {gpu_type: int(count) for gpu_type, count in _TRES_TYPED_GPU_RE.findall(alloc_tres)}
+    slices = []
+    sevenths = 0
+    for gpu_type, count in entries:
+        match = _MIG_TYPE_RE.search(gpu_type)
+        if match:
+            slices.append({
+                "type": gpu_type,
+                "profile": match.group(1),
+                "total": count,
+                "allocated": allocated_by_type.get(gpu_type, 0),
+            })
+            sevenths += int(match.group(2)) * count
+    units = _gpu_count_from_tres(cfg_tres) or sum(count for _, count in entries)
+    total = max(units - sum(item["total"] for item in slices), 0)
+    allocated = _gpu_count_from_tres(alloc_tres)
+    if slices:
+        allocated = min(allocated - sum(item["allocated"] for item in slices), total)
+    whole_types = {gpu_type for gpu_type, _ in entries if not _MIG_TYPE_RE.search(gpu_type)}
+    return {
+        "total": total,
+        "allocated": allocated,
+        "share_count": total + (sevenths + 6) // 7,
+        "gres_type": whole_types.pop() if len(whole_types) == 1 else "",
+        "mig": slices,
+    }
+
+
 def parse_nodes(
     raw: str,
     jobs: list[dict],
@@ -1262,10 +1317,9 @@ def parse_nodes(
         if "gpu" not in gres.lower():
             continue
         node_name = fields.get("NodeName", "unknown")
-        cfg_tres = fields.get("CfgTRES", "")
-        alloc_tres = fields.get("AllocTRES", "")
-        total = _gpu_count_from_tres(cfg_tres) or _gpu_count_from_gres(gres)
-        allocated = _gpu_count_from_tres(alloc_tres)
+        node_gpus = _node_gpus(gres, fields.get("CfgTRES", ""), fields.get("AllocTRES", ""))
+        total = node_gpus["total"]
+        allocated = node_gpus["allocated"]
         cpu_total, cpu_allocated, mem_total_mb, mem_alloc_mb = _node_cpu_mem(fields)
         cpu_free = cpu_total - cpu_allocated
         mem_free_mb = max(mem_total_mb - mem_alloc_mb, 0)
@@ -1284,8 +1338,9 @@ def parse_nodes(
         # An idle GPU is "stranded" when the node lacks its per-GPU share of CPU
         # cores (64 cores / 8 GPUs = 8 on Madar) or falls below a usable per-GPU
         # RAM floor (1/4 of a GPU's proportional share, capped at 32 GiB).
-        cpus_per_gpu = cpu_total // total if total else 0
-        min_mem_per_gpu_mb = min(mem_total_mb // (total * 4), 32768) if (total and mem_total_mb) else 0
+        cards = node_gpus["share_count"]
+        cpus_per_gpu = cpu_total // cards if total else 0
+        min_mem_per_gpu_mb = min(mem_total_mb // (cards * 4), 32768) if (total and mem_total_mb) else 0
         idle_gpus = max(total - allocated, 0) if state_info["mode"] == "normal" else 0
         usable_by_cpu = cpu_free // cpus_per_gpu if cpus_per_gpu else idle_gpus
         usable_by_mem = mem_free_mb // min_mem_per_gpu_mb if min_mem_per_gpu_mb else idle_gpus
@@ -1309,8 +1364,10 @@ def parse_nodes(
         nodes.append({
             "name": node_name,
             "model": model,
+            "gres_type": node_gpus["gres_type"],
             "total": total,
             "allocated": allocated,
+            "mig": node_gpus["mig"],
             "cpu_total": cpu_total,
             "cpu_allocated": cpu_allocated,
             "cpu_free": cpu_free,
@@ -1512,7 +1569,7 @@ def parse_sacct_history(raw: str, include_active: bool = False) -> dict:
         alloc_tres = parts[13].strip()
         if not alloc_cpus:
             alloc_cpus = _cpu_count_from_tres(alloc_tres)
-        gpus = _gpu_count_from_tres(alloc_tres)
+        gpus, mig_slices = _job_gpus_from_tres(alloc_tres)
         gpu_model = _model_from_gres(alloc_tres) if gpus > 0 else ""
 
         tres_mem_mb = _mem_mb_from_tres(alloc_tres)
@@ -1597,6 +1654,8 @@ def parse_sacct_history(raw: str, include_active: bool = False) -> dict:
             "work_dir": work_dir,
             "diagnosis": diagnosis,
         })
+        if mig_slices:
+            jobs[-1]["mig_slices"] = mig_slices
 
     jobs.sort(key=lambda j: (j["end"] or j["start"] or "", _job_numeric_sort_key(j["id"])), reverse=True)
 
@@ -1809,11 +1868,11 @@ def parse_job_inspect(
                 end_time = ""
 
     sc_tres = sc_fields.get("TRES") or sc_fields.get("AllocTRES") or sc_fields.get("ReqTRES") or ""
-    gpus = (
-        sacct_job["gpus"]
-        if (sacct_job and sacct_job["gpus"] > 0)
-        else (_gpu_count_from_tres(sc_tres) or gpu_request(sc_fields.get("TresPerNode", "")))
-    )
+    gpus, mig_slices = _job_gpus_from_tres(sc_tres)
+    if sacct_job and (sacct_job["gpus"] or "mig_slices" in sacct_job):
+        gpus, mig_slices = sacct_job["gpus"], sacct_job.get("mig_slices", 0)
+    elif not (gpus or mig_slices):
+        gpus, mig_slices = (count(sc_fields.get("TresPerNode", "")) for count in (gpu_request, mig_request))
     cpus = to_int(sc_fields.get("NumCPUs"), 0) or (sacct_job["cpus"] if sacct_job else _cpu_count_from_tres(sc_tres))
     nodes_cnt = to_int(sc_fields.get("NumNodes"), 0) or (sacct_job["nodes"] if sacct_job else 1)
     tres_mem_mb = _mem_mb_from_tres(sc_tres)
@@ -1886,6 +1945,7 @@ def parse_job_inspect(
             "work_dir": work_dir,
             "command": command,
             "source": "scontrol+sacct" if (sc_fields and sacct_job) else ("scontrol" if sc_fields else "sacct"),
+            **({"mig_slices": mig_slices} if mig_slices else {}),
         },
         "stdout": {
             "path": out_path,
