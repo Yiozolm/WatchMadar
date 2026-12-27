@@ -827,7 +827,7 @@
               <div class="rules-explain-grid">
                 <div class="rule-card purple">
                   <div class="rule-card-title"><span data-i18n="prio.rule1Title">01 · FairShare 公平份额与 7 天半衰期</span><b data-i18n="prio.rule1Badge">最高 3,125 分</b></div>
-                  <p data-i18n-html="prio.rule1Desc">采用经典指数衰减公式 <code>F = 2^(-EffectvUsage / NormShares)</code>。在 <code>ku</code> 根份额 (<code>0.25</code>) 下，零消耗账户初始为 <code>0.0625 × 50000 = 3125</code> 分。课题组近期跑卡越多，<code>EffectvUsage</code> 越高，FairShare 越接近 0；停止使用后按 <b>7 天半衰期</b>自动回血。</p>
+                  <p data-i18n-html="prio.rule1Desc">采用经典指数衰减公式 <code>F = 2^(-EffectvUsage / NormShares)</code>。在 <code>ku</code> 根份额 (<code>0.25</code>) 下，零消耗账户初始为 <code>0.0625 × 50000 = 3125</code> 分。课题组近期占用的 CPU 核时越多（GPU 不另外计费），<code>EffectvUsage</code> 越高，FairShare 越接近 0；停止使用后按 <b>7 天半衰期</b>自动回血。</p>
                 </div>
                 <div class="rule-card orange">
                   <div class="rule-card-title"><span data-i18n="prio.rule2Title">02 · Age 排队时长线性补偿</span><b data-i18n="prio.rule2Badge">+142.9 分/天</b></div>
@@ -961,7 +961,7 @@
                     <th data-i18n="prio.thAcct">课题组账户 (Account)</th>
                     <th data-i18n="prio.thFs">FairShare 因子 &amp; 得分 (满分 3,125)</th>
                     <th data-i18n="prio.thBase">新任务初始优先级</th>
-                    <th data-i18n="prio.thRaw">近7天衰减负载 (RawUsage)</th>
+                    <th data-i18n="prio.thRaw">衰减消耗 (RawUsage)</th>
                     <th data-i18n="prio.thEff">有效消耗占比 (EffectvUsage)</th>
                     <th data-i18n="prio.thLoad">实时 GPU 任务负载</th>
                   </tr>
@@ -1146,6 +1146,6 @@
         </div>
       </aside>
     </div>
-    <script src="app.js?v=20"></script>
+    <script src="app.js?v=21"></script>
   </body>
 </html>

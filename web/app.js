@@ -306,7 +306,7 @@ const I18N_EN = {
   "prio.rule1Title": "01 · FairShare & 7-Day Decay Half-Life",
   "prio.rule1Badge": "Max 3,125 pts",
   "prio.rule1Desc":
-    "Uses exponential decay <code>F = 2^(-EffectvUsage / NormShares)</code>. Under the <code>ku</code> root share (<code>0.25</code>), a zero-usage account starts at <code>0.0625 × 50000 = 3125</code> pts. More recent GPU usage raises <code>EffectvUsage</code> and lowers FairShare; it recovers with a <b>7-day half-life</b>.",
+    "Uses exponential decay <code>F = 2^(-EffectvUsage / NormShares)</code>. Under the <code>ku</code> root share (<code>0.25</code>), a zero-usage account starts at <code>0.0625 × 50000 = 3125</code> pts. The more CPU core-hours the group has used recently (GPUs are not charged separately), the higher <code>EffectvUsage</code> and the lower FairShare; it recovers with a <b>7-day half-life</b>.",
   "prio.rule2Title": "02 · Age Linear Wait Compensation",
   "prio.rule2Badge": "+142.9 pts/day",
   "prio.rule2Desc":
@@ -345,7 +345,7 @@ const I18N_EN = {
   "prio.thAcct": "Group Account",
   "prio.thFs": "FairShare Factor & Score (Max 3,125)",
   "prio.thBase": "Initial Base Priority",
-  "prio.thRaw": "7-Day Decayed Usage (RawUsage)",
+  "prio.thRaw": "Decayed Usage (RawUsage)",
   "prio.thEff": "Effective Usage (EffectvUsage)",
   "prio.thLoad": "Live GPU Workload",
   "prio.acctsFootNote":
@@ -2872,15 +2872,19 @@ function renderJobsPage() {
         const barColor = m.is_me ? "var(--green)" : m.usage_share_pct >= 40 ? "var(--orange)" : "var(--blue)";
         const cardTitle = isEn() ? `Click to filter jobs by ${m.user}` : `点击筛选 ${m.user} 的实验任务`;
         const barTitle = isEn()
-          ? `7-day decayed usage is ${m.usage_share_pct}% of group total`
-          : `近7天衰减消耗占全组 ${m.usage_share_pct}%`;
+          ? `Decayed usage is ${m.usage_share_pct}% of group total`
+          : `衰减消耗占全组 ${m.usage_share_pct}%`;
         const runAmount = scopeAmount(m.running_gpus, m.running_cpus ?? 0);
         const pendAmount = scopeAmount(m.pending_gpus, m.pending_cpus ?? 0);
         const runStatHtml = `${t("运行", "Running")} <b class="run">${m.running_jobs}</b> (${runAmount})`;
         const pendStatHtml = `${t("排队", "Pending")} <b class="pend">${m.pending_jobs}</b> (${pendAmount})`;
         const metaLeft = isEn()
-          ? `7d Usage <b>${m.raw_usage_hours.toLocaleString()}h</b>`
-          : `7天消耗 <b>${m.raw_usage_hours.toLocaleString()}h</b>`;
+          ? `Decayed <b>${m.raw_usage_hours.toLocaleString()} core-hrs</b>`
+          : `衰减消耗 <b>${m.raw_usage_hours.toLocaleString()} 核时</b>`;
+        const usageTitle = t(
+          "CPU 核数 × 运行时长，按 7 天半衰期衰减累计，不是最近 7 天的合计",
+          "CPU cores × run time, accumulated with a 7-day half-life; not a total of the last 7 days"
+        );
         const metaRight = isEn()
           ? `Group Share <b>${m.usage_share_pct}%</b>`
           : `占全组消耗 <b>${m.usage_share_pct}%</b>`;
@@ -2900,7 +2904,7 @@ function renderJobsPage() {
             <span style="width:${Math.max(m.usage_share_pct, m.raw_usage > 0 ? 3 : 0)}%;background:${barColor}"></span>
           </div>
           <div class="node-mini-meta">
-            <span>${metaLeft}</span>
+            <span title="${escapeHtml(usageTitle)}">${metaLeft}</span>
             <span>${metaRight}</span>
           </div>
         </div>`;
